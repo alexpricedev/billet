@@ -33,18 +33,18 @@
     vertical-align: middle;
   }
 
+  /* The row's subject reads as the row, so it carries primary text while the
+     metadata beside it stays secondary. */
+  td:first-child {
+    color: var(--text);
+    font-weight: 500;
+  }
+
   tbody tr:hover td {
     background: var(--surface-hover);
   }
 
   tbody tr:last-child td {
     border-bottom: 0;
-  }
-
-  /* The row's subject reads as the row, so it carries primary text while the
-     metadata beside it stays secondary. */
-  td:first-child {
-    color: var(--text);
-    font-weight: 500;
   }
 }
