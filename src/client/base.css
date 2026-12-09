@@ -307,14 +307,6 @@ html {
   border-radius: 4px;
 }
 
-/* Give plain (non-button) inline links horizontal breathing room inside the
-   ring. outline-offset is uniform, so we add inline padding and cancel it with
-   an equal negative margin to avoid shifting surrounding text. */
-a:not([class]):focus-visible {
-  padding-inline: 0.3em;
-  margin-inline: -0.3em;
-}
-
 /* Honour the OS "reduce motion" setting — near-instant animations/transitions
    for users prone to vestibular distress, migraines, or seizures. */
 @media (prefers-reduced-motion: reduce) {
@@ -390,6 +382,14 @@ a {
   }
 }
 
+/* Give plain (non-button) inline links horizontal breathing room inside the
+   ring. outline-offset is uniform, so we add inline padding and cancel it with
+   an equal negative margin to avoid shifting surrounding text. */
+a:not([class]):focus-visible {
+  padding-inline: 0.3em;
+  margin-inline: -0.3em;
+}
+
 code {
   font-family: var(--font-mono);
   font-size: 0.92em;
@@ -453,22 +453,6 @@ button,
     background-color 120ms ease,
     border-color 120ms ease,
     color 120ms ease;
-
-  /* :hover matches a disabled button — the engine doesn't consult the
-     attribute for it — so the shared :disabled fade can't be what keeps a
-     frozen control at its resting fill: the state has to exclude :disabled
-     itself. :where() keeps that exclusion at zero specificity, so this stays
-     a (0,0,1) element default that any page rule still out-specifies. */
-  &:where(:not(:disabled, [aria-disabled="true"])):is(:hover, :focus) {
-    background: var(--surface-hover);
-    border-color: var(--border-strong);
-    color: var(--text);
-    text-decoration: none;
-  }
-
-  &:where(:not(:disabled, [aria-disabled="true"])):active {
-    background: var(--surface-selected);
-  }
 }
 
 /* The base rule above sets `display: inline-flex`, and an author `display`
@@ -494,12 +478,6 @@ button,
   background: var(--button-primary-bg);
   border-color: var(--button-primary-bg);
   color: var(--button-primary-fg);
-
-  &:where(:not(:disabled, [aria-disabled="true"])):is(:hover, :focus) {
-    background: var(--button-primary-bg-hover);
-    border-color: var(--button-primary-bg-hover);
-    color: var(--button-primary-fg);
-  }
 }
 
 .btn-secondary {
@@ -512,12 +490,6 @@ button,
   background: transparent;
   border-color: transparent;
   color: var(--text-secondary);
-
-  &:where(:not(:disabled, [aria-disabled="true"])):is(:hover, :focus) {
-    background: var(--surface-hover);
-    border-color: transparent;
-    color: var(--text);
-  }
 }
 
 /* The default destructive look: an outline, not a filled red block. A confirm
@@ -526,27 +498,72 @@ button,
   background: var(--surface);
   border-color: var(--danger-border);
   color: var(--danger);
-
-  &:where(:not(:disabled, [aria-disabled="true"])):is(:hover, :focus) {
-    background: var(--danger-soft);
-    border-color: var(--danger);
-    /* The global a:hover/a:focus colour is more specific than a lone
-       .btn-danger rule, so a danger link took the accent on hover unless the
-       state re-states the colour here. */
-    color: var(--danger);
-  }
 }
 
 .btn-danger-solid {
   background: var(--button-danger-bg);
   border-color: var(--button-danger-bg);
   color: #ffffff;
+}
 
+/* The states come after every resting look, the shared ones first. A
+   variant's resting rule is a single class, which the shared hover (a class
+   plus the state) out-specifies, so .btn-secondary takes the shared hover
+   with no rule of its own; a variant's own state has the same specificity as
+   the shared one and wins by coming after it. Keeping every resting rule above
+   every state is what keeps specificity ascending down the file.
+
+   :hover matches a disabled button — the engine doesn't consult the
+   attribute for it — so the shared :disabled fade can't be what keeps a
+   frozen control at its resting fill: the state has to exclude :disabled
+   itself. :where() keeps that exclusion at zero specificity. */
+button,
+.btn,
+.btn-primary,
+.btn-secondary,
+.btn-ghost,
+.btn-danger,
+.btn-danger-solid {
   &:where(:not(:disabled, [aria-disabled="true"])):is(:hover, :focus) {
-    background: var(--button-danger-bg-hover);
-    border-color: var(--button-danger-bg-hover);
-    color: #ffffff;
+    background: var(--surface-hover);
+    border-color: var(--border-strong);
+    color: var(--text);
+    text-decoration: none;
   }
+
+  &:where(:not(:disabled, [aria-disabled="true"])):active {
+    background: var(--surface-selected);
+  }
+}
+
+.btn-primary:where(:not(:disabled, [aria-disabled="true"])):is(:hover, :focus) {
+  background: var(--button-primary-bg-hover);
+  border-color: var(--button-primary-bg-hover);
+  color: var(--button-primary-fg);
+}
+
+.btn-ghost:where(:not(:disabled, [aria-disabled="true"])):is(:hover, :focus) {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--text);
+}
+
+.btn-danger:where(:not(:disabled, [aria-disabled="true"])):is(:hover, :focus) {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  /* The global a:hover/a:focus colour is more specific than a lone
+     .btn-danger rule, so a danger link took the accent on hover unless the
+     state re-states the colour here. */
+  color: var(--danger);
+}
+
+.btn-danger-solid:where(:not(:disabled, [aria-disabled="true"])):is(
+  :hover,
+  :focus
+) {
+  background: var(--button-danger-bg-hover);
+  border-color: var(--button-danger-bg-hover);
+  color: #ffffff;
 }
 
 .btn-sm {
@@ -614,22 +631,6 @@ select {
   &::placeholder {
     color: var(--input-placeholder);
     opacity: 1;
-  }
-
-  &:where(:not(:disabled)):hover {
-    border-color: var(--text-muted);
-  }
-
-  /* A ring rather than an outline: an outline at this width shifts the row it
-     sits in, and the border alone is too quiet to read as focus. */
-  &:focus-visible {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-    outline: none;
-  }
-
-  &[aria-invalid="true"] {
-    border-color: var(--danger);
   }
 }
 
@@ -715,6 +716,47 @@ select {
     2
   );
 
+  /* The drawn chevron is a fixed colour the system palette can't recolour, so
+     in forced colours it can vanish against a light theme. Hand the arrow back
+     to the platform, which draws it in system colours. */
+  @media (forced-colors: active) {
+    appearance: auto;
+    background-image: none;
+    /* The platform draws its own arrow inside the box rather than over the
+       padding, so reserve both gutters' worth for it and keep the value text
+       clear of it. */
+    padding-inline-end: calc(var(--control-padding-x) * 2);
+  }
+}
+
+/* A control's states come after every resting rule for the three (the
+   textarea's height, the select's chevron), so specificity only rises down the
+   file. None of those rules sets the border, shadow or outline these do. */
+input,
+textarea,
+select {
+  &:where(:not(:disabled)):hover {
+    border-color: var(--text-muted);
+  }
+
+  /* A ring rather than an outline: an outline at this width shifts the row it
+     sits in, and the border alone is too quiet to read as focus. */
+  &:focus-visible {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+    outline: none;
+  }
+
+  &[aria-invalid="true"] {
+    border-color: var(--danger);
+  }
+}
+
+/* The select's refinements — the chevron's side in each writing direction,
+   and a list box's own look — are more specific than the states above, so
+   they come after them. None of them sets the border, shadow or outline the
+   states do. */
+select {
   /* The chevron is placed physically, so a right-to-left document needs it
      moved to the inline-end edge — which is where padding-inline-end has
      already reserved the room. Matched on the attribute rather than :dir(),
@@ -754,18 +796,6 @@ select {
     &:enabled {
       cursor: default;
     }
-  }
-
-  /* The drawn chevron is a fixed colour the system palette can't recolour, so
-     in forced colours it can vanish against a light theme. Hand the arrow back
-     to the platform, which draws it in system colours. */
-  @media (forced-colors: active) {
-    appearance: auto;
-    background-image: none;
-    /* The platform draws its own arrow inside the box rather than over the
-       padding, so reserve both gutters' worth for it and keep the value text
-       clear of it. */
-    padding-inline-end: calc(var(--control-padding-x) * 2);
   }
 }
 
