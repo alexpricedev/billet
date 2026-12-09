@@ -511,12 +511,7 @@ button,
    plus the state) out-specifies, so .btn-secondary takes the shared hover
    with no rule of its own; a variant's own state has the same specificity as
    the shared one and wins by coming after it. Keeping every resting rule above
-   every state is what keeps specificity ascending down the file.
-
-   :hover matches a disabled button — the engine doesn't consult the
-   attribute for it — so the shared :disabled fade can't be what keeps a
-   frozen control at its resting fill: the state has to exclude :disabled
-   itself. :where() keeps that exclusion at zero specificity. */
+   every state is what keeps specificity ascending down the file. */
 button,
 .btn,
 .btn-primary,
@@ -524,6 +519,11 @@ button,
 .btn-ghost,
 .btn-danger,
 .btn-danger-solid {
+  /* :hover matches a disabled button — the engine doesn't consult the
+     attribute for it — so the shared :disabled fade can't be what keeps a
+     frozen control at its resting fill: the state has to exclude :disabled
+     itself. :where() keeps that exclusion at zero specificity, so this stays
+     a (0,0,1) element default that any page rule still out-specifies. */
   &:where(:not(:disabled, [aria-disabled="true"])):is(:hover, :focus) {
     background: var(--surface-hover);
     border-color: var(--border-strong);
@@ -752,8 +752,8 @@ select {
   }
 }
 
-/* The select's refinements — the chevron's side in each writing direction,
-   and a list box's own look — are more specific than the states above, so
+/* The select's refinements (the chevron's side in each writing direction,
+   and a list box's own look) are more specific than the states above, so
    they come after them. None of them sets the border, shadow or outline the
    states do. */
 select {
