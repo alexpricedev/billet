@@ -7,6 +7,33 @@ after a merge is documented here under **Breaking changes**.
 Versions follow [semantic versioning](https://semver.org/): a major bump means a fork needs to
 change its own code after merging.
 
+## 7.3.1
+
+`base.css` and `data-table.css` are reordered so specificity only rises down each file. Biome
+2.6.10 added eleven `lint/style/noDescendingSpecificity` warnings to them, and every fork inherits
+the file, so the fix belongs here rather than in an override in each fork. Nothing renders
+differently: every moved rule either sets properties the rule it now follows doesn't, or keeps
+winning on specificity as before. Checked by computed style, old stylesheet against new, on every
+element of nine pages at two widths and on hover and focus for each button variant and form
+control. Alongside it: Biome `2.6.8` → `2.6.10` and `@types/node` `26.6.6` → `26.6.11`.
+
+**No migration, and no fork has code to change.** A fork that edited the button or form-control
+rules in `base.css` should expect a merge conflict there; re-apply the edit in the rule's new
+place.
+
+### Changed
+
+- **Rule order in `src/client/base.css`.** The plain-link focus padding moves below the `a` rule.
+  Buttons put every resting look first, then the shared hover and active states, then each
+  variant's own state. The form controls' hover, focus and invalid states move below the
+  `textarea`, checkbox, `:disabled` and `select` rules, and the select's writing-direction and
+  list-box refinements move below those states.
+- **Rule order in `src/client/components/data-table.css`.** The first-column rule moves above the
+  row hover.
+- **Biome `2.6.8` → `2.6.10`** and **`@types/node` `26.6.6` → `26.6.11`**, pinned as before. A
+  fork's own stylesheets may now show `noDescendingSpecificity` warnings; they are warnings, not
+  errors, and `bun run check` still passes.
+
 ## 7.3.0
 
 Every client bundle is now named once, in `BUNDLES` (`src/server/services/bundles.ts`). Before, a
