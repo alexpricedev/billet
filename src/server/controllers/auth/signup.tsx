@@ -8,7 +8,7 @@ import {
 } from "../../services/auth";
 import { authMode, passwordAuthEnabled } from "../../services/auth-mode";
 import { captchaEnabled, issueChallenge } from "../../services/captcha";
-import { consoleEmailProvider, getEmailService } from "../../services/email";
+import { getEmailService } from "../../services/email";
 import { log } from "../../services/logger";
 import { signUpWithPassword, validatePassword } from "../../services/passwords";
 import {
@@ -57,7 +57,6 @@ export const signup = {
         csrfToken={await csrfTokens(ctx).for("/signup")}
         state={state}
         challenge={challenge}
-        showConsoleHint={consoleEmailProvider()}
         next={next}
       />,
     );

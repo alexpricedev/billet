@@ -7,7 +7,7 @@ import {
 } from "../../services/auth";
 import { authMode, passwordAuthEnabled } from "../../services/auth-mode";
 import { captchaEnabled, issueChallenge } from "../../services/captcha";
-import { consoleEmailProvider, getEmailService } from "../../services/email";
+import { getEmailService } from "../../services/email";
 import { log } from "../../services/logger";
 import { signInWithPassword } from "../../services/passwords";
 import {
@@ -71,7 +71,6 @@ export const login = {
         state={resolved}
         challenge={challenge}
         message={message.text ? (message as FlashMessage) : undefined}
-        showConsoleHint={consoleEmailProvider()}
         next={next}
       />,
     );
