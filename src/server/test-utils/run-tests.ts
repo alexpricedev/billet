@@ -45,7 +45,7 @@ const SLOWEST_TO_REPORT = 10;
 // tell you — a widened glob would drag the smoke test in with it.
 // A path inside a dot-directory needs the leading `./`: `bun test` reads a bare
 // argument as a name filter, and a filter never matches there.
-const TEST_PATHS = ["src"];
+const TEST_PATHS = ["src", "scripts/workspace-lib.test.ts"];
 
 // One worker per core by default. `TEST_WORKERS=1` runs the suite in a single
 // process — no extra databases, no parallelism — which is the right setting when

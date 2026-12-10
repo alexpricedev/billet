@@ -17,7 +17,8 @@
       "Bash(bun install)",
       "Bash(bun dedupe --check)",
       "Bash(bun pm licenses:*)",
-      "Bash(bun outdated)"
+      "Bash(bun outdated)",
+      "Bash(bun run ws *)"
     ]
   },
   "hooks": {
@@ -28,6 +29,26 @@
           {
             "type": "command",
             "command": "bun run \"$CLAUDE_PROJECT_DIR/.claude/hooks/no-shared-stash.ts\""
+          }
+        ]
+      }
+    ],
+    "WorktreeCreate": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun run \"$CLAUDE_PROJECT_DIR/scripts/workspace.ts\" hook-create"
+          }
+        ]
+      }
+    ],
+    "WorktreeRemove": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun run \"$CLAUDE_PROJECT_DIR/scripts/workspace.ts\" hook-remove"
           }
         ]
       }

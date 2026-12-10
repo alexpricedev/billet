@@ -47,7 +47,7 @@ const accounts = (): DevLoginAccount[] =>
  * the name would be a dead word hiding the only way in, so the URLs come back.
  *
  * Built from the bound port rather than APP_URL so every link points at the
- * process that just started: `dev` and each Conductor workspace listen on
+ * process that just started: `dev` and each worktree listen on
  * their own port, and outside dev APP_URL would send the click to the deployed
  * site instead of the local listen this reports.
  */

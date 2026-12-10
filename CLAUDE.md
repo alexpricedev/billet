@@ -37,14 +37,18 @@ anything naming `refs/worktree/` pass through — that is how `scripts/wip` work
 
 ### Each workspace owns its port and its two databases
 
-`scripts/workspace.ts provision` (run by Conductor setup) rewrites this workspace's `.env` —
-`PORT`/`APP_URL` from `CONDUCTOR_PORT`, a `DATABASE_URL` named `<base>-<workspace>`, a
-workspace-specific `SESSION_COOKIE_NAME` — and gives `.env.test` its own `DATABASE_URL`, because
-`cleanupTestData` truncates every table and two agents sharing one test database fail each other's
-suites in ways neither can reproduce. A workspace port must never reach the tests: they hardcode
-`http://localhost:3000` and build the expected CSRF Origin from `APP_URL`. `provision` is
-idempotent (the base name comes from the root checkout's `.env`); `destroy` refuses to drop a
-database that doesn't carry this workspace's slug. Both no-op in cloud workspaces.
+`bun run ws create <name>` (`scripts/workspace.ts`) is how a worktree is made here — never a bare
+`git worktree add`. It copies the root checkout's `.env`/`.env.test`, then rewrites them: its own
+`PORT`/`APP_URL` (3001–3999), a `DATABASE_URL` named `<base>-<slug>`, a test `DATABASE_URL` named
+`<base>-<slug>-test`, and a worktree-specific `SESSION_COOKIE_NAME`, because `cleanupTestData`
+truncates every table and two agents sharing one test database fail each other's suites in ways
+neither can reproduce. Claude Code's `WorktreeCreate`/`WorktreeRemove` hooks run the same code, so
+`claude --worktree` and `isolation: "worktree"` subagents are covered. A worktree port must never
+reach the tests: they hardcode `http://localhost:3000` and build the expected CSRF Origin from
+`APP_URL`. `provision` is idempotent and keeps an existing port; `destroy` (and `ws remove`)
+refuses to drop a database that doesn't carry the worktree's slug; both do nothing in the root
+checkout. Subagent worktrees are never auto-removed — `bun run ws list` finds them. Full usage:
+the `worktrees` skill.
 
 ### The dev database is shared with whoever has the browser open
 
@@ -428,6 +432,7 @@ Detail lives in skills so it loads only when it's relevant:
 - `adding-a-feature` — wiring a new page, API endpoint, or admin route through every layer
 - `writing-tests` — the testing pattern for each module type
 - `verifying-changes` — how to run checks and tests, and what the failures mean
+- `worktrees` — creating, listing and removing worktrees that own a port and two databases
 
 ## Runbooks
 

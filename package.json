@@ -22,6 +22,7 @@
     "test:browser": "bun run build && NODE_ENV=test bun test --timeout 30000 scripts/browser-smoke.test.ts",
     "commit": "git add --all && git commit",
     "wip": "bash scripts/wip",
+    "ws": "bun run scripts/workspace.ts",
     "bench": "bun run scripts/benchmark.ts",
     "lint": "biome check src",
     "lint:write": "biome check src --write",

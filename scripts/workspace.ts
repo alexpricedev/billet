@@ -1,51 +1,107 @@
 #!/usr/bin/env bun
 
 /**
- * Per-workspace database and port provisioning.
+ * Worktrees that each own a port, a dev database and a test database.
  *
- * Conductor gives every workspace its own git worktree, but the setup script
- * copies one `.env` into all of them — so every agent shares a dev database, a
- * test database, a port, and a session cookie name. The test database is the
- * dangerous one: `cleanupTestData` truncates every table, so two suites running
- * at once fail in ways neither agent can reproduce.
+ * Every worktree of this repo shares one `.git`, and a copied `.env` would make
+ * them share everything else too: one dev database, one test database, port
+ * 3000, and one session cookie name. The test database is the dangerous one:
+ * `cleanupTestData` truncates every table, so two suites running at once fail
+ * in ways neither agent can reproduce.
  *
- * `provision` rewrites this workspace's env files to point at resources named
- * after the workspace, creating the databases if they don't exist. `destroy`
- * drops them again. Both are Conductor's setup and archive scripts, registered
- * in its repository settings from the values in `.conductor/settings.toml`, and
- * both are safe to re-run — Conductor can re-run setup on an existing workspace.
+ *   bun run ws create <name> [--base=<ref>]   worktree + branch + env + databases
+ *   bun run ws remove <name|path> [--force]   drop the databases, remove the worktree
+ *   bun run ws list                           every worktree, its port and database
+ *   bun run ws provision [--name=<name>]      (re)write this worktree's env, create its databases
+ *   bun run ws destroy [--name=<name>]        drop this worktree's databases
  *
- * Cloud workspaces get neither: `CONDUCTOR_PORT` is unset there and the sandbox
- * has one checkout, so there is nothing to collide with.
+ * Claude Code runs `hook-create` and `hook-remove` from its WorktreeCreate and
+ * WorktreeRemove hooks (`.claude/settings.json`), so `claude --worktree <name>`
+ * and subagents with `isolation: "worktree"` get the same setup. A hook replaces
+ * Claude Code's own `git worktree add` entirely and reads the worktree path from
+ * the last line of stdout — which is why everything else here logs to stderr.
+ *
+ * Where worktrees go and what their branches are called come from the root
+ * checkout's `.env`: `WORKTREE_DIR` (default `.worktrees`) and `BRANCH_PREFIX`
+ * (default none). Conductor still works: its setup script runs `provision`, and
+ * `CONDUCTOR_PORT` / `CONDUCTOR_ROOT_PATH` win when set.
  */
 
+import { existsSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { SQL } from "bun";
+import {
+  databaseName,
+  envValue,
+  PORT_MAX,
+  PORT_MIN,
+  parseWorktreeList,
+  pickPort,
+  resolveWorktreeDir,
+  setEnvValue,
+  slugify,
+  type Worktree,
+  withDatabase,
+} from "./workspace-lib";
 
 const DEV_ENV = ".env";
 const TEST_ENV = ".env.test";
 
-// ---------------------------------------------------------------------------
-// Workspace identity
-// ---------------------------------------------------------------------------
+/** Copied from the root checkout into every new worktree. Both are gitignored. */
+const COPIED_FILES = [DEV_ENV, TEST_ENV];
 
-/**
- * A Postgres database name and a cookie name both end up carrying this, so it
- * is reduced to the characters that are unambiguous in each.
- */
-const slugify = (name: string): string =>
-  name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-
-const repoRoot = (): string => {
-  if (process.env.CONDUCTOR_ROOT_PATH) return process.env.CONDUCTOR_ROOT_PATH;
-  const proc = Bun.spawnSync(["git", "rev-parse", "--git-common-dir"]);
-  if (proc.exitCode !== 0) {
-    throw new Error("not a git repository, and CONDUCTOR_ROOT_PATH is unset");
-  }
-  return `${proc.stdout.toString().trim()}/..`;
+/** stdout is reserved for what a caller reads: the hook's path, `list`'s table. */
+const log = (message: string): void => {
+  console.error(message);
 };
+
+// ---------------------------------------------------------------------------
+// git
+// ---------------------------------------------------------------------------
+
+const run = (
+  cmd: string[],
+  cwd: string,
+): { ok: boolean; out: string; err: string } => {
+  const proc = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
+  return {
+    ok: proc.exitCode === 0,
+    out: proc.stdout.toString().trim(),
+    err: proc.stderr.toString().trim(),
+  };
+};
+
+const git = (args: string[], cwd: string): string => {
+  const result = run(["git", ...args], cwd);
+  if (!result.ok) {
+    throw new Error(`git ${args.join(" ")}: ${result.err || result.out}`);
+  }
+  return result.out;
+};
+
+/** The main checkout, whose env files are the template every worktree copies. */
+const repoRoot = (cwd: string): string => {
+  if (process.env.CONDUCTOR_ROOT_PATH) return process.env.CONDUCTOR_ROOT_PATH;
+  return dirname(
+    git(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd),
+  );
+};
+
+const toplevel = (cwd: string): string =>
+  git(["rev-parse", "--show-toplevel"], cwd);
+
+const samePath = (a: string, b: string): boolean => {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return resolve(a) === resolve(b);
+  }
+};
+
+const listWorktrees = (root: string): Worktree[] =>
+  parseWorktreeList(git(["worktree", "list", "--porcelain"], root)).filter(
+    (tree) => !tree.bare,
+  );
 
 // ---------------------------------------------------------------------------
 // Env files
@@ -55,38 +111,81 @@ const readEnv = async (path: string): Promise<string> => {
   const file = Bun.file(path);
   if (!(await file.exists())) {
     throw new Error(
-      `${path} not found — the Conductor setup script copies it from the repository root before this runs`,
+      `${path} not found — a worktree's env files are copied from the root checkout's`,
     );
   }
   return file.text();
 };
 
-/** Read a variable out of env-file *text*, ignoring commented-out lines. */
-const envValue = (text: string, key: string): string | undefined => {
-  const match = text.match(new RegExp(`^${key}=(.*)$`, "m"));
-  return match?.[1];
+const readEnvIfExists = async (path: string): Promise<string | undefined> => {
+  const file = Bun.file(path);
+  return (await file.exists()) ? file.text() : undefined;
+};
+
+const envPort = (text: string | undefined): number | undefined => {
+  const value = text && envValue(text, "PORT");
+  const port = value ? Number.parseInt(value, 10) : Number.NaN;
+  return Number.isSafeInteger(port) ? port : undefined;
+};
+
+// ---------------------------------------------------------------------------
+// Ports
+// ---------------------------------------------------------------------------
+
+/** Free means nothing is listening on any interface, which is what `Bun.serve` binds. */
+const isPortFree = (port: number): boolean => {
+  try {
+    const listener = Bun.listen({
+      hostname: "0.0.0.0",
+      port,
+      socket: { data() {} },
+    });
+    listener.stop(true);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Every port written in another worktree's `.env`, the root's 3000 included. */
+const claimedPorts = async (
+  root: string,
+  self: string,
+): Promise<Set<number>> => {
+  const claimed = new Set<number>();
+  for (const tree of listWorktrees(root)) {
+    if (samePath(tree.path, self)) continue;
+    const port = envPort(await readEnvIfExists(join(tree.path, DEV_ENV)));
+    if (port !== undefined) claimed.add(port);
+  }
+  return claimed;
 };
 
 /**
- * Replace `key`'s value in place, keeping the comment that explains it. Only an
- * uncommented assignment is rewritten; if there is none the variable is
- * appended, so a fork that deleted the line still gets a working file.
+ * Keep the port this worktree already has, so re-running `provision` never
+ * moves a server someone has a tab open on. Otherwise pick a new one.
  */
-const setEnvValue = (text: string, key: string, value: string): string => {
-  const line = new RegExp(`^${key}=.*$`, "m");
-  if (line.test(text)) return text.replace(line, `${key}=${value}`);
-  return `${text.replace(/\n*$/, "\n")}${key}=${value}\n`;
-};
+const choosePort = async (
+  root: string,
+  dir: string,
+  slug: string,
+  current: string,
+): Promise<number> => {
+  const fromConductor = Number.parseInt(process.env.CONDUCTOR_PORT ?? "", 10);
+  if (Number.isSafeInteger(fromConductor)) return fromConductor;
 
-/** Swap the database name in a connection string, keeping credentials and host. */
-const withDatabase = (connectionString: string, database: string): string => {
-  const url = new URL(connectionString);
-  url.pathname = `/${database}`;
-  return url.toString();
+  const claimed = await claimedPorts(root, dir);
+  const existing = envPort(current);
+  if (
+    existing !== undefined &&
+    existing >= PORT_MIN &&
+    existing <= PORT_MAX &&
+    !claimed.has(existing)
+  ) {
+    return existing;
+  }
+  return pickPort(slug, claimed, isPortFree);
 };
-
-const databaseName = (connectionString: string): string =>
-  new URL(connectionString).pathname.replace(/^\//, "");
 
 // ---------------------------------------------------------------------------
 // Postgres
@@ -100,55 +199,72 @@ const maintenance = (connectionString: string): SQL =>
   new SQL(withDatabase(connectionString, "postgres"), { max: 1 });
 
 const createDatabase = async (admin: SQL, name: string): Promise<void> => {
-  const existing = await admin`SELECT 1 FROM pg_database WHERE datname = ${name}`;
+  const existing =
+    await admin`SELECT 1 FROM pg_database WHERE datname = ${name}`;
   if (existing.length > 0) {
-    console.log(`  ${name} — already exists`);
+    log(`  ${name} — already exists`);
     return;
   }
   await admin.unsafe(`CREATE DATABASE ${quoteIdent(name)}`);
-  console.log(`  ${name} — created`);
+  log(`  ${name} — created`);
 };
 
 const dropDatabase = async (admin: SQL, name: string): Promise<void> => {
   // FORCE terminates whatever is still connected. A dev server left running in
-  // an archived workspace would otherwise hold the drop open indefinitely.
+  // a removed worktree would otherwise hold the drop open indefinitely.
   await admin.unsafe(
     `DROP DATABASE IF EXISTS ${quoteIdent(name)} WITH (FORCE)`,
   );
-  console.log(`  ${name} — dropped`);
+  log(`  ${name} — dropped`);
+};
+
+// ---------------------------------------------------------------------------
+// Identity
+// ---------------------------------------------------------------------------
+
+type Workspace = { root: string; dir: string; name: string; slug: string };
+
+/**
+ * The worktree at `cwd`, or undefined for the root checkout: its env files are
+ * the template, and rewriting them would hand every later worktree this one's
+ * port and databases. A Conductor cloud workspace is a single checkout and lands
+ * here too, which is right — there is nothing to collide with.
+ */
+const workspaceAt = (cwd: string, name?: string): Workspace | undefined => {
+  const root = repoRoot(cwd);
+  const dir = toplevel(cwd);
+  if (samePath(dir, root)) return undefined;
+
+  const chosen =
+    name ??
+    process.env.WORKSPACE_NAME ??
+    process.env.CONDUCTOR_WORKSPACE_NAME ??
+    basename(dir);
+  const slug = slugify(chosen);
+  if (!slug) {
+    throw new Error(`workspace name "${chosen}" has no usable characters`);
+  }
+  return { root, dir, name: chosen, slug };
 };
 
 // ---------------------------------------------------------------------------
 // provision
 // ---------------------------------------------------------------------------
 
-async function provision(): Promise<void> {
-  const workspace = process.env.CONDUCTOR_WORKSPACE_NAME;
-  const port = process.env.CONDUCTOR_PORT;
-
-  if (!(workspace && port)) {
-    console.log(
-      "workspace: CONDUCTOR_WORKSPACE_NAME or CONDUCTOR_PORT is unset — leaving env files as copied.",
-    );
-    console.log(
-      "workspace: expected in cloud workspaces, which have one checkout and nothing to collide with.",
+async function provision(cwd: string, name?: string): Promise<void> {
+  const workspace = workspaceAt(cwd, name);
+  if (!workspace) {
+    log(
+      "workspace: this is the root checkout — its env files are the template, leaving them alone.",
     );
     return;
   }
-
-  const slug = slugify(workspace);
-  if (!slug) {
-    throw new Error(
-      `workspace name "${workspace}" has no usable characters for a database name`,
-    );
-  }
+  const { root, dir, slug } = workspace;
 
   // The root checkout's env files are the template. Deriving the base name from
-  // *this* workspace's files instead would compound the suffix on a re-run.
-  const root = repoRoot();
-  const rootDev = await readEnv(`${root}/${DEV_ENV}`);
-  const rootTest = await readEnv(`${root}/${TEST_ENV}`);
-
+  // *this* worktree's files instead would compound the suffix on a re-run.
+  const rootDev = await readEnv(join(root, DEV_ENV));
+  const rootTest = await readEnv(join(root, TEST_ENV));
   const rootDevUrl = envValue(rootDev, "DATABASE_URL");
   const rootTestUrl = envValue(rootTest, "DATABASE_URL");
   if (!(rootDevUrl && rootTestUrl)) {
@@ -161,30 +277,31 @@ async function provision(): Promise<void> {
   const devDb = `${base}-${slug}`;
   const testDb = `${base}-${slug}-test`;
 
-  let dev = await readEnv(DEV_ENV);
+  let dev = await readEnv(join(dir, DEV_ENV));
+  const port = String(await choosePort(root, dir, slug, dev));
   dev = setEnvValue(dev, "DATABASE_URL", withDatabase(rootDevUrl, devDb));
   dev = setEnvValue(dev, "PORT", port);
   dev = setEnvValue(dev, "APP_URL", `http://localhost:${port}`);
-  // Cookies are not scoped by port, so two workspaces on localhost overwrite
+  // Cookies are not scoped by port, so two worktrees on localhost overwrite
   // each other's session unless the name differs.
   dev = setEnvValue(
     dev,
     "SESSION_COOKIE_NAME",
     `${base}_${slug}_session`.replace(/-/g, "_"),
   );
-  await Bun.write(DEV_ENV, dev);
+  await Bun.write(join(dir, DEV_ENV), dev);
 
   // DATABASE_URL is the only key .env.test carries, and the only one a
-  // workspace changes: the rest of the suite's environment is pinned by
-  // src/server/test-utils/test-env.ts. A workspace port must never reach the
+  // worktree changes: the rest of the suite's environment is pinned by
+  // src/server/test-utils/test-env.ts. A worktree port must never reach the
   // tests — they hardcode `http://localhost:3000` in request URLs and
   // csrf.test.ts builds its Origin from APP_URL — and the pin is what
   // guarantees that whatever ends up in this file.
-  let test = await readEnv(TEST_ENV);
+  let test = await readEnv(join(dir, TEST_ENV));
   test = setEnvValue(test, "DATABASE_URL", withDatabase(rootTestUrl, testDb));
-  await Bun.write(TEST_ENV, test);
+  await Bun.write(join(dir, TEST_ENV), test);
 
-  console.log(`workspace: provisioning "${workspace}" (slug ${slug})`);
+  log(`workspace: provisioning "${workspace.name}" (slug ${slug})`);
   const admin = maintenance(rootDevUrl);
   try {
     await createDatabase(admin, devDb);
@@ -193,36 +310,34 @@ async function provision(): Promise<void> {
     await admin.end();
   }
 
-  console.log(`  port ${port} — dev server, APP_URL http://localhost:${port}`);
-  console.log(
-    "  migrations and seed data are applied on first boot by main.ts",
-  );
+  log(`  port ${port} — dev server, APP_URL http://localhost:${port}`);
+  log("  migrations and seed data are applied on first boot by main.ts");
 }
 
 // ---------------------------------------------------------------------------
 // destroy
 // ---------------------------------------------------------------------------
 
-async function destroy(): Promise<void> {
-  const workspace = process.env.CONDUCTOR_WORKSPACE_NAME;
+async function destroy(cwd: string, name?: string): Promise<void> {
+  const workspace = workspaceAt(cwd, name);
   if (!workspace) {
-    console.log(
-      "workspace: CONDUCTOR_WORKSPACE_NAME is unset — nothing to tear down.",
+    log(
+      "workspace: this is the root checkout — its databases are never dropped from here.",
     );
     return;
   }
+  const { dir, slug } = workspace;
 
-  const slug = slugify(workspace);
-  const dev = await readEnv(DEV_ENV);
-  const test = await readEnv(TEST_ENV);
-  const devUrl = envValue(dev, "DATABASE_URL");
-  const testUrl = envValue(test, "DATABASE_URL");
+  const devUrl = envValue(await readEnv(join(dir, DEV_ENV)), "DATABASE_URL");
+  const testUrl = envValue(await readEnv(join(dir, TEST_ENV)), "DATABASE_URL");
   if (!(devUrl && testUrl)) {
-    throw new Error(`DATABASE_URL is missing from ${DEV_ENV} or ${TEST_ENV}`);
+    throw new Error(
+      `DATABASE_URL is missing from ${dir}/${DEV_ENV} or ${TEST_ENV}`,
+    );
   }
 
-  // The guard, and the reason this is safe to wire into an archive hook: a name
-  // is only dropped if it carries this workspace's slug. A workspace that was
+  // The guard, and the reason this is safe to wire into a removal hook: a name
+  // is only dropped if it carries this worktree's slug. A worktree that was
   // never provisioned still points at the shared `billet` / `billet-test`, and
   // those fail the check rather than being dropped out from under every other
   // agent on the machine.
@@ -230,16 +345,16 @@ async function destroy(): Promise<void> {
     { name: databaseName(devUrl), expected: `-${slug}` },
     { name: databaseName(testUrl), expected: `-${slug}-test` },
   ];
-
   const owned = targets.filter(({ name, expected }) => {
-    if (slug && name.endsWith(expected)) return true;
-    console.log(`workspace: refusing to drop "${name}" — not owned by ${workspace}`);
+    if (name.endsWith(expected)) return true;
+    log(
+      `workspace: refusing to drop "${name}" — not owned by ${workspace.name}`,
+    );
     return false;
   });
-
   if (owned.length === 0) return;
 
-  console.log(`workspace: tearing down "${workspace}"`);
+  log(`workspace: tearing down "${workspace.name}"`);
   const admin = maintenance(devUrl);
   try {
     // The parallel test runner gives each worker its own database — the base
@@ -247,41 +362,273 @@ async function destroy(): Promise<void> {
     // How many exist depends on the core count of whatever machine last ran the
     // suite, so ask Postgres rather than guessing. These are only ever children
     // of a name that already passed the ownership guard above, so they inherit
-    // it: nothing is dropped here that wasn't already this workspace's to drop.
+    // it: nothing is dropped here that wasn't already this worktree's to drop.
     const names: string[] = [];
     for (const { name } of owned) {
       names.push(name);
       const workers =
         await admin`SELECT datname FROM pg_database WHERE datname LIKE ${`${name}-w%`}`;
-      for (const row of workers as { datname: string }[]) {
+      for (const row of workers as { datname: string }[])
         names.push(row.datname);
-      }
     }
-
-    for (const name of names) {
-      await dropDatabase(admin, name);
-    }
+    for (const name of names) await dropDatabase(admin, name);
   } finally {
     await admin.end();
   }
 }
 
 // ---------------------------------------------------------------------------
+// create
+// ---------------------------------------------------------------------------
 
-const command = process.argv[2];
+const defaultBase = (root: string): string => {
+  run(["git", "fetch", "--quiet", "origin"], root);
+  const originHead = run(
+    ["git", "rev-parse", "--abbrev-ref", "origin/HEAD"],
+    root,
+  );
+  return originHead.ok && originHead.out ? originHead.out : "HEAD";
+};
+
+/** Returns the new worktree's path. */
+async function create(
+  cwd: string,
+  name: string,
+  base?: string,
+): Promise<string> {
+  const slug = slugify(name);
+  if (!slug)
+    throw new Error(`worktree name "${name}" has no usable characters`);
+
+  const root = repoRoot(cwd);
+  const rootDev = await readEnv(join(root, DEV_ENV));
+  const dir = join(
+    resolveWorktreeDir(envValue(rootDev, "WORKTREE_DIR"), root),
+    slug,
+  );
+  const branch = `${envValue(rootDev, "BRANCH_PREFIX")?.trim() ?? ""}${slug}`;
+
+  if (listWorktrees(root).some((tree) => samePath(tree.path, dir))) {
+    log(`workspace: ${dir} is already a worktree — re-provisioning it`);
+  } else {
+    if (existsSync(dir)) {
+      throw new Error(`${dir} exists and is not a worktree of this repo`);
+    }
+    const branchExists = run(
+      ["git", "show-ref", "--verify", "--quiet", `refs/heads/${branch}`],
+      root,
+    ).ok;
+    // --no-track: a branch cut from origin/main would otherwise track it, and a
+    // bare `git push` from the worktree would aim at main.
+    const args = branchExists
+      ? ["worktree", "add", dir, branch]
+      : [
+          "worktree",
+          "add",
+          "--no-track",
+          "-b",
+          branch,
+          dir,
+          base ?? defaultBase(root),
+        ];
+    log(git(args, root) || `workspace: worktree ${dir} on ${branch}`);
+  }
+
+  for (const file of COPIED_FILES) {
+    const target = join(dir, file);
+    if (!existsSync(target))
+      await Bun.write(target, Bun.file(join(root, file)));
+  }
+
+  log("workspace: bun install");
+  const install = run(["bun", "install"], dir);
+  if (!install.ok)
+    throw new Error(`bun install failed: ${install.err || install.out}`);
+
+  await provision(dir, slug);
+  log(`workspace: ready — cd ${dir}`);
+  return dir;
+}
+
+// ---------------------------------------------------------------------------
+// remove
+// ---------------------------------------------------------------------------
+
+const findWorktree = (root: string, target: string): Worktree => {
+  const trees = listWorktrees(root).filter(
+    (tree) => !samePath(tree.path, root),
+  );
+  const byPath = trees.find((tree) => samePath(tree.path, resolve(target)));
+  if (byPath) return byPath;
+  const slug = slugify(target);
+  const byName = trees.filter((tree) => basename(tree.path) === slug);
+  if (byName.length === 1 && byName[0]) return byName[0];
+  if (byName.length > 1) {
+    throw new Error(
+      `"${target}" matches ${byName.length} worktrees — pass the path:\n${byName.map((t) => `  ${t.path}`).join("\n")}`,
+    );
+  }
+  throw new Error(`no worktree named "${target}" (see bun run ws list)`);
+};
+
+/**
+ * Only work that exists nowhere else blocks removal. The branch is kept, so
+ * commits on it survive; uncommitted changes, and commits on a detached HEAD
+ * that no branch or remote reaches, do not.
+ */
+const unsavedWork = (tree: Worktree): string | undefined => {
+  const status = git(["status", "--porcelain"], tree.path);
+  if (status) return `uncommitted changes:\n${status}`;
+  if (!tree.branch) {
+    const orphaned = git(
+      ["rev-list", "--oneline", "HEAD", "--not", "--branches", "--remotes"],
+      tree.path,
+    );
+    if (orphaned)
+      return `commits on a detached HEAD that no branch holds:\n${orphaned}`;
+  }
+  return undefined;
+};
+
+async function remove(
+  cwd: string,
+  target: string,
+  force: boolean,
+): Promise<void> {
+  const root = repoRoot(cwd);
+  const tree = findWorktree(root, target);
+
+  if (!force) {
+    const unsaved = unsavedWork(tree);
+    if (unsaved) {
+      throw new Error(
+        `refusing to remove ${tree.path} — ${unsaved}\nCommit it, or pass --force to discard it.`,
+      );
+    }
+  }
+
+  // Named from the folder, not the caller's environment: a WORKSPACE_NAME or
+  // CONDUCTOR_WORKSPACE_NAME set in this shell belongs to some other worktree.
+  await destroy(tree.path, basename(tree.path));
+  git(["worktree", "remove", ...(force ? ["--force"] : []), tree.path], root);
+  log(`workspace: removed ${tree.path}`);
+  if (tree.branch)
+    log(
+      `  branch ${tree.branch} kept — delete it with git branch -D when you're done with it`,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// list
+// ---------------------------------------------------------------------------
+
+async function list(cwd: string): Promise<void> {
+  const root = repoRoot(cwd);
+  const rows = [["NAME", "BRANCH", "PORT", "DATABASE", "SERVER", "PATH"]];
+  for (const tree of listWorktrees(root)) {
+    const env = await readEnvIfExists(join(tree.path, DEV_ENV));
+    const port = envPort(env);
+    const url = env && envValue(env, "DATABASE_URL");
+    let db = "-";
+    try {
+      if (url) db = databaseName(url);
+    } catch {}
+    rows.push([
+      samePath(tree.path, root) ? "(root)" : basename(tree.path),
+      tree.branch ?? "(detached)",
+      port === undefined ? "-" : String(port),
+      db,
+      port === undefined ? "-" : isPortFree(port) ? "stopped" : "running",
+      tree.path,
+    ]);
+  }
+  const widths =
+    rows[0]?.map((_, i) =>
+      Math.max(...rows.map((row) => row[i]?.length ?? 0)),
+    ) ?? [];
+  for (const row of rows) {
+    console.log(
+      row
+        .map((cell, i) => cell.padEnd(widths[i] ?? 0))
+        .join("  ")
+        .trimEnd(),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Claude Code hooks
+// ---------------------------------------------------------------------------
+
+type HookInput = { name?: string; worktree_path?: string; cwd?: string };
+
+const readHookInput = async (): Promise<HookInput> =>
+  JSON.parse(await Bun.stdin.text()) as HookInput;
+
+async function hookCreate(): Promise<void> {
+  const input = await readHookInput();
+  if (!input.name) throw new Error("WorktreeCreate hook input has no name");
+  const dir = await create(input.cwd ?? process.cwd(), input.name);
+  // The last line of stdout is the path Claude Code opens.
+  console.log(dir);
+}
+
+async function hookRemove(): Promise<void> {
+  const input = await readHookInput();
+  if (!input.worktree_path)
+    throw new Error("WorktreeRemove hook input has no worktree_path");
+  // Never forced: a non-zero exit leaves the worktree on disk, which is the
+  // right outcome for uncommitted work. `bun run ws remove --force` is the
+  // deliberate way to discard it.
+  await remove(input.cwd ?? process.cwd(), input.worktree_path, false);
+}
+
+// ---------------------------------------------------------------------------
+
+const USAGE = `Usage: bun run ws <command>
+
+  create <name> [--base=<ref>]   new worktree + branch, its own port and databases
+  remove <name|path> [--force]   drop its databases, remove the worktree (branch kept)
+  list                           every worktree with its port, database and server state
+  provision [--name=<name>]      (re)write this worktree's env and create its databases
+  destroy [--name=<name>]        drop this worktree's databases`;
+
+const [command, ...rest] = process.argv.slice(2);
+const flag = (key: string): string | undefined =>
+  rest.find((arg) => arg.startsWith(`--${key}=`))?.slice(key.length + 3);
+const positional = rest.find((arg) => !arg.startsWith("--"));
+const cwd = process.cwd();
 
 try {
-  if (command === "provision") {
-    await provision();
-  } else if (command === "destroy") {
-    await destroy();
-  } else {
-    console.error("Usage: bun run scripts/workspace.ts provision|destroy");
-    process.exit(1);
+  switch (command) {
+    case "create":
+      if (!positional) throw new Error("create needs a name");
+      await create(cwd, positional, flag("base"));
+      break;
+    case "remove":
+      if (!positional) throw new Error("remove needs a name or path");
+      await remove(cwd, positional, rest.includes("--force"));
+      break;
+    case "list":
+      await list(cwd);
+      break;
+    case "provision":
+      await provision(cwd, flag("name"));
+      break;
+    case "destroy":
+      await destroy(cwd, flag("name"));
+      break;
+    case "hook-create":
+      await hookCreate();
+      break;
+    case "hook-remove":
+      await hookRemove();
+      break;
+    default:
+      log(USAGE);
+      process.exit(command ? 1 : 0);
   }
 } catch (error) {
-  console.error(
-    `workspace: ${error instanceof Error ? error.message : String(error)}`,
-  );
+  log(`workspace: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
 }

@@ -1,0 +1,57 @@
+---
+name: worktrees
+description: Creating, listing and removing git worktrees of this repo, each with its own port, dev database, test database and session cookie. Use when starting parallel work in a new worktree, when a worktree's dev server or tests collide with another's, when cleaning up old worktrees, or before running `git worktree add` or `git worktree remove` by hand.
+---
+
+# Worktrees
+
+Every worktree shares one `.git`. A plain `git worktree add` plus a copied `.env` would also
+share port 3000, the `billet` dev database, the `billet-test` test database, and the session
+cookie — and `cleanupTestData` truncates every table, so two test runs on one database fail
+each other at random. `scripts/workspace.ts` (`bun run ws`) gives each worktree its own.
+
+## Commands
+
+```bash
+bun run ws create <name>              # worktree + branch + .env/.env.test + bun install + databases
+bun run ws create <name> --base=<ref> # cut from something other than origin's default branch
+bun run ws list                       # every worktree: branch, port, database, running or not
+bun run ws remove <name>              # drop its databases, remove the worktree; branch kept
+bun run ws remove <name> --force      # same, discarding uncommitted changes
+bun run ws provision                  # re-run in the current worktree (idempotent)
+```
+
+Never use `git worktree add` or `git worktree remove` directly in this repo: the first leaves
+the new tree on the shared port and databases, the second leaves its databases behind.
+
+## What `create` does
+
+- **Folder:** `WORKTREE_DIR/<slug>`, where `WORKTREE_DIR` is read from the root checkout's
+  `.env` (absolute, `~/…`, or relative to the root; default `.worktrees`).
+- **Branch:** `BRANCH_PREFIX<slug>` (prefix from the same `.env`, default none). An existing
+  branch of that name is checked out rather than recreated. A new one is cut from
+  `origin/HEAD` with `--no-track`, so a bare `git push` can't aim at main.
+- **Env:** copies `.env` and `.env.test` from the root checkout, then rewrites `PORT`,
+  `APP_URL`, `SESSION_COOKIE_NAME` and both `DATABASE_URL`s to `<base>-<slug>` and
+  `<base>-<slug>-test`.
+- **Port:** 3001–3999, starting from a hash of the slug so the same name gets the same port
+  again. It skips every port written in another worktree's `.env` (running or not) and anything
+  already listening. Re-provisioning keeps the port the worktree already has.
+- Migrations and seed data run on the dev server's first boot.
+
+## Claude Code
+
+`.claude/settings.json` registers `hook-create` and `hook-remove` as the `WorktreeCreate` and
+`WorktreeRemove` hooks, so `claude --worktree <name>` and subagents with `isolation: "worktree"`
+get the same setup. The hook replaces Claude Code's own `git worktree add`, so
+`.worktreeinclude` is not read: `COPIED_FILES` in the script is the list instead.
+
+- `hook-remove` never forces: uncommitted work makes it exit non-zero, and the worktree stays.
+- Claude Code keeps a subagent's worktree when the subagent finishes and runs no remove hook,
+  so its databases stay too. Clean up with `bun run ws list` and `bun run ws remove`.
+
+## Safety
+
+`destroy` drops a database only if its name ends in this worktree's `-<slug>` or
+`-<slug>-test` (plus their `-wN` parallel-test children). Run in the root checkout, `provision`
+and `destroy` do nothing: its env files are the template.

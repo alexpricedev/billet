@@ -129,11 +129,6 @@ const companions = [
     name: "log-digest",
     body: "An in-memory log buffer with a pluggable sink. Batches entries and hands them off to email, Slack, or somewhere of your own.",
   },
-  {
-    href: "https://conductor.build",
-    name: "Conductor",
-    body: "Runs several coding agents in parallel, one git worktree each. Billet ships settings that give every workspace its own port and databases.",
-  },
 ] as const;
 
 export const Home = ({ user, csrfToken, message }: HomeProps) => (
