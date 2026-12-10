@@ -33,9 +33,6 @@ export interface LoginProps {
   // The cross-page "message" flash, not this page's own state: something
   // finished elsewhere and sent them here to sign in.
   message?: FlashMessage;
-  // Only true under the console email provider. Anywhere else the link really
-  // is in an inbox, and the hint sends people to a terminal they can't see.
-  showConsoleHint?: boolean;
   /**
    * Where to go once signed in, already validated by the controller. Rendered
    * as a hidden field rather than kept in the form's action, so it stays out of
@@ -50,7 +47,6 @@ export const Login = ({
   state,
   challenge,
   message,
-  showConsoleHint,
   next,
 }: LoginProps) => {
   const password = mode === "password";
@@ -93,11 +89,7 @@ export const Login = ({
           tone="success"
           title="Check your email!"
           detail="We've sent you a magic link. Click it to sign in instantly."
-        >
-          {showConsoleHint && (
-            <p>For testing: Check the server console for the magic link.</p>
-          )}
-        </Flash>
+        />
       ) : (
         <form method="POST" action="/login">
           <CsrfField token={csrfToken} />

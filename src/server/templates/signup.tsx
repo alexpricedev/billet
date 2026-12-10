@@ -23,9 +23,6 @@ export interface SignupProps {
   csrfToken?: string | null;
   state?: SignupState;
   challenge?: CaptchaChallenge | null;
-  // Only true under the console email provider. Anywhere else the link really
-  // is in an inbox, and the hint sends people to a terminal they can't see.
-  showConsoleHint?: boolean;
   /**
    * Where to go once the account exists, already validated by the controller.
    * In the body rather than the action URL, so it stays out of the Referer
@@ -39,7 +36,6 @@ export const Signup = ({
   csrfToken,
   state,
   challenge,
-  showConsoleHint,
   next,
 }: SignupProps) => {
   const password = mode === "password";
@@ -74,11 +70,7 @@ export const Signup = ({
           tone="success"
           title="Check your email!"
           detail="We've sent you a link to finish setting up your account."
-        >
-          {showConsoleHint && (
-            <p>For testing: Check the server console for the link.</p>
-          )}
-        </Flash>
+        />
       ) : (
         <form method="POST" action="/signup">
           <CsrfField token={csrfToken} />

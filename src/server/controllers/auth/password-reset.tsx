@@ -6,7 +6,7 @@ import {
 } from "../../services/auth";
 import { passwordAuthEnabled } from "../../services/auth-mode";
 import { captchaEnabled, issueChallenge } from "../../services/captcha";
-import { consoleEmailProvider, getEmailService } from "../../services/email";
+import { getEmailService } from "../../services/email";
 import { log } from "../../services/logger";
 import {
   createPasswordReset,
@@ -73,7 +73,6 @@ export const passwordReset = {
         csrfToken={await csrfTokens(ctx).for("/forgot-password")}
         state={state}
         challenge={captchaEnabled() ? issueChallenge() : null}
-        showConsoleHint={consoleEmailProvider()}
       />,
     );
   },

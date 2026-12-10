@@ -155,39 +155,6 @@ describe("Login Controller", () => {
       expect(html).not.toContain("from the query");
     });
 
-    describe("the console magic-link hint", () => {
-      const ORIGINAL_PROVIDER = process.env.EMAIL_PROVIDER;
-
-      afterAll(() => {
-        if (ORIGINAL_PROVIDER === undefined) delete process.env.EMAIL_PROVIDER;
-        else process.env.EMAIL_PROVIDER = ORIGINAL_PROVIDER;
-      });
-
-      const sentPage = async () => {
-        const request = createBunRequest("http://localhost:3000/login", {
-          method: "GET",
-        });
-        const { setFlash } = stateHelpers<LoginState>();
-        setFlash(request, { state: "email-sent" });
-
-        return (await login.index(request)).text();
-      };
-
-      test("appears when mail goes to the console", async () => {
-        process.env.EMAIL_PROVIDER = "console";
-
-        expect(await sentPage()).toContain("Check the server console");
-      });
-
-      // Anywhere else the link really is in an inbox, and the hint points at a
-      // terminal the reader has no way to see.
-      test("is absent for a real provider", async () => {
-        process.env.EMAIL_PROVIDER = "resend";
-
-        expect(await sentPage()).not.toContain("Check the server console");
-      });
-    });
-
     test("redirects authenticated user to home", async () => {
       const user = await findOrCreateUser("already-in@example.com");
       const sessionId = await createAuthenticatedSession(user.id);
