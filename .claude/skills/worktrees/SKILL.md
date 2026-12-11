@@ -50,6 +50,14 @@ get the same setup. The hook replaces Claude Code's own `git worktree add`, so
 - Claude Code keeps a subagent's worktree when the subagent finishes and runs no remove hook,
   so its databases stay too. Clean up with `bun run ws list` and `bun run ws remove`.
 
+## Test runs in several worktrees at once
+
+Each worktree's test databases are separate, but they share one Postgres server and its
+`max_connections`. `bun run test` sizes its worker count to the connections that are free,
+counting what other runs have reserved, so several suites can run at once with no setting. A
+`[test] N workers, not M` line means it sized down. Don't set `TEST_WORKERS` to work around
+`too many clients`; if it still happens, something is opening a pool outside `testDatabase()`.
+
 ## Safety
 
 `destroy` drops a database only if its name ends in this worktree's `-<slug>` or

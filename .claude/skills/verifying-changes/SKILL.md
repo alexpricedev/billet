@@ -48,8 +48,10 @@ the database.
 3. Kills the run if it exceeds 10 minutes (`TEST_TIMEOUT_MS`) rather than hanging the job. Per-test
    timeouts are Bun's own (`--timeout`, 5s by default).
 4. Writes per-file durations to `.timings.json` (`--update-timings`) and prints the ten slowest.
-5. Runs the files across worker processes (`--parallel`, one per core), each with its own database
-   — created and migrated before the run. `TEST_WORKERS=1` runs serially in one process, which is
+5. Runs the files across worker processes (`--parallel`, one per core, fewer when the Postgres
+   server hasn't the connections free — suites in other worktrees share it), each with its own
+   database — created and migrated before the run. A `[test] N workers, not M` line says it sized
+   down; `worker-budget.ts` has the arithmetic. `TEST_WORKERS=1` runs serially in one process, which is
    worth doing when a failure needs a readable, ordered log rather than four interleaved ones.
 
 The environment is not the runner's job. `bunfig.toml` preloads `src/server/test-utils/test-env.ts`

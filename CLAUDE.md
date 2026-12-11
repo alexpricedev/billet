@@ -172,7 +172,7 @@ makes the mock take effect. Don't tidy it.
 `bun run test` runs `src/server/test-utils/run-tests.ts` for the two things `bun test` won't do
 itself: apply migrations first, and set `NODE_ENV=test` (Bun picks its `.env` file from it before
 any preload runs). Isolation is `bun test --isolate`'s job — fresh globals and module registries
-per file, one shared transpile cache — and `--parallel` runs one worker per core, each with its
+per file, one shared transpile cache — and `--parallel` runs up to one worker per core, each with its
 own database derived from `BUN_TEST_WORKER_ID` (slot 1 keeps the base name, so single-worker runs
 and `test:file` use the database they always did). `TEST_WORKERS=1` when a failure needs a
 readable, ordered log. Full mechanics: the `verifying-changes` skill.
@@ -207,6 +207,15 @@ and a pool of one deadlocks into a hang with no error. `database.test.ts` fails 
 test file calls `new SQL(` directly. Don't fix a connection-exhaustion failure by lowering
 `TEST_WORKERS`: that costs parallelism, hides the cause, and the next test file re-adds ten
 connections.
+
+The server's budget is shared across worktrees too: every worktree's test databases live on one
+Postgres, so two suites at one worker per core overcommit it with each file capped correctly.
+`run-tests.ts` handles that, not the developer (`test-utils/worker-budget.ts`): under a
+server-wide advisory lock it reads the connections in use and the workers other runs have
+reserved, runs as many workers as fit at three connections each (capped at the core count), and
+advertises its own reservation in the `application_name` of a connection it holds until it exits.
+Worker-database migrations run in batches sized to the same reservation, because each `cli.ts` is a
+ten-connection app pool. An explicit `TEST_WORKERS` is used as given but still reserved.
 
 ### The pool is guarded, and it is the only tag
 
