@@ -1,4 +1,11 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import type { Subprocess } from "bun";
 
 // Real-browser smoke tests, run via `bun run test:browser`. They get a CI job
@@ -220,6 +227,14 @@ afterAll(async () => {
 });
 
 describe("browser smoke", () => {
+  // The phone tests narrow the window and the tests after them assume the
+  // desktop width the view was made at. Restoring it here rather than on a
+  // test's last line means a failed assertion can't leave it narrow — that
+  // used to fail the magic-link test too, with Logout in the closed menu.
+  afterEach(async () => {
+    await view.resize(1280, 900);
+  });
+
   test("home renders with a title and an applied stylesheet", async () => {
     await view.navigate(`${BASE}/`);
 
@@ -374,8 +389,6 @@ describe("browser smoke", () => {
     expect(report.viewport).toBe(390);
     expect(report.buttonRight).toBeLessThanOrEqual(report.viewport);
     expect(report.selectWidth).toBeLessThan(report.viewport);
-
-    await view.resize(1280, 900);
   });
 
   test("a select's list-box, disabled and right-to-left cases", async () => {
@@ -1031,7 +1044,6 @@ describe("browser smoke", () => {
       JSON.stringify(report),
     ).toBeLessThanOrEqual(6);
     expect(report.scrollWidth).toBeLessThanOrEqual(report.clientWidth);
-    await view.resize(1280, 900);
   });
 
   test("a guest submits the form through the CSRF round-trip", async () => {
@@ -1309,8 +1321,6 @@ describe("browser smoke", () => {
       (boxes) => agree(boxes) && boxes.anchor.height < panel.anchor.height,
     );
     expect(fallback.anchor).toEqual(fallback.button);
-
-    await view.resize(1280, 900);
   });
 
   test("/team fits a phone screen without scrolling sideways", async () => {
@@ -1346,7 +1356,6 @@ describe("browser smoke", () => {
     );
     expect(viewport).toBe(390);
     expect(content).toBeLessThanOrEqual(layout);
-    await view.resize(1280, 900);
   });
 
   test("the /todos endpoint table fits its card from 360px up, and 320px doesn't scroll the page", async () => {
@@ -1429,7 +1438,6 @@ describe("browser smoke", () => {
       `${SCREENSHOT_DIR}/todos-endpoint-320.png`,
       await view.screenshot(),
     );
-    await view.resize(1280, 900);
   });
 
   test("the sticky verify banner clears the header, reserves scroll padding, and shortens on a phone", async () => {
@@ -1527,8 +1535,6 @@ describe("browser smoke", () => {
       "getComputedStyle(document.documentElement).scrollPaddingTop",
     );
     expect(cleared).toBe("auto");
-
-    await view.resize(1280, 900);
   });
 
   test("no page threw or hit a CSP violation across the run", () => {
