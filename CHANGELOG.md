@@ -7,6 +7,75 @@ after a merge is documented here under **Breaking changes**.
 Versions follow [semantic versioning](https://semver.org/): a major bump means a fork needs to
 change its own code after merging.
 
+## 7.4.0
+
+Worktrees no longer depend on Conductor to keep out of each other's way. `bun run ws create <name>`
+(`scripts/workspace.ts`) makes a git worktree with its own branch, its own port (3001–3999, the same
+one each time for the same name), its own dev and test databases, and its own session cookie name,
+copying `.env` and `.env.test` from the root checkout and rewriting them. `bun run ws remove` drops
+the databases and removes the worktree, refusing any with uncommitted changes, and `bun run ws list`
+shows every worktree's port, database and whether its server is running. The same code runs as
+Claude Code's `WorktreeCreate` and `WorktreeRemove` hooks, so `claude --worktree` and subagents with
+`isolation: "worktree"` get it with no step of their own. `WORKTREE_DIR` and `BRANCH_PREFIX` in the
+root `.env` choose where worktrees go and what their branches are called (#174).
+
+Separate test databases turned out not to be enough. Every worktree's databases live on one
+Postgres server with one `max_connections`, and a suite runs one worker per core at three
+connections each — so two suites in two worktrees failed with `too many clients` (SQLSTATE 53300)
+in whichever file was connecting. `bun run test` now sizes its worker count to the connections that
+are free, counting what other running suites have reserved, and batches its worker-database
+migrations to fit the same reservation. Three suites in three worktrees now run at once with no
+setting. Alongside it: the auth pages no longer show the "check the server console" note under the
+console email provider (#173), and the browser smoke test resets its viewport after every test
+(#175).
+
+**No migration, and no fork has code to change** unless it uses one of the pieces below.
+
+### Breaking changes
+
+- **`claude --worktree` and `isolation: "worktree"` now go through `scripts/workspace.ts`.** The
+  hooks in `.claude/settings.json` replace Claude Code's own `git worktree add`: worktrees are
+  created under `WORKTREE_DIR` (default `.worktrees`, not `.claude/worktrees`), on a branch named
+  `BRANCH_PREFIX<name>`, and get their own databases. `.worktreeinclude` is no longer read —
+  `COPIED_FILES` in the script is the list. A fork that doesn't want this deletes the two hook
+  entries.
+- **`.conductor/settings.toml` is gone, and `START_PROMPT.md` step 7b with it.** A fork whose
+  Conductor repository settings already call `bun run scripts/workspace.ts provision` and
+  `destroy` keeps working unchanged: `CONDUCTOR_PORT`, `CONDUCTOR_WORKSPACE_NAME` and
+  `CONDUCTOR_ROOT_PATH` are still honoured.
+- **`showConsoleHint` and `consoleEmailProvider()` are removed** (#173). A fork that passes the
+  prop to the login, signup, forgot-password or account template, or calls the helper, gets a type
+  error until it drops them.
+
+### Added
+
+- **`bun run ws create | remove | list`** in `scripts/workspace.ts`, with the pure parts in
+  `scripts/workspace-lib.ts` and its tests named in `run-tests.ts`'s `TEST_PATHS`. Ports start from
+  a hash of the name and skip any port written in another worktree's `.env` or already listening;
+  re-provisioning keeps the port a worktree already has. `remove` keeps the branch.
+- **`WorktreeCreate` / `WorktreeRemove` hooks** in `.claude/settings.json`. The remove hook never
+  forces: uncommitted work makes it fail and the worktree stays. Claude Code keeps a subagent's
+  worktree when it finishes and runs no remove hook, so `bun run ws list` is how to find them.
+- **`src/server/test-utils/worker-budget.ts`.** Under a server-wide advisory lock, a run reads the
+  connections in use and the workers other runs have reserved, runs as many as fit (at most one per
+  core), and advertises its reservation in the `application_name` of a connection it holds until it
+  exits. An explicit `TEST_WORKERS` is used as given but still reserved. A `[test] N workers, not M`
+  line says a run sized down.
+- **A `worktrees` skill**, and `WORKTREE_DIR` / `BRANCH_PREFIX` documented in `.env.example`.
+
+### Changed
+
+- **`provision` and `destroy` need no Conductor variables.** The name comes from `--name`,
+  `WORKSPACE_NAME`, `CONDUCTOR_WORKSPACE_NAME` or the worktree's folder, and the port is picked
+  rather than read. Both do nothing in the root checkout, whose env files are the template.
+- **Worker-database migrations run in batches** sized to the run's reservation, rather than all at
+  once: each is a `cli.ts` process on the ten-connection app pool.
+
+### Removed
+
+- **The "check the server console" note** on the auth pages under `EMAIL_PROVIDER=console` (#173).
+  The console provider still logs the whole message, link included.
+
 ## 7.3.1
 
 `base.css` and `data-table.css` are reordered so specificity only rises down each file. Biome
