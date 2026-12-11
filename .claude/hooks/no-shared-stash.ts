@@ -1,7 +1,7 @@
 /**
  * PreToolUse hook: refuse `git stash` in favour of the per-worktree WIP tool.
  *
- * Every Conductor workspace is a worktree over one shared .git directory, and
+ * Every worktree of this repo shares one .git directory, and
  * refs/stash lives in that shared directory. `git stash` in one workspace pushes
  * onto the same stack another agent pops from, so parallel agents silently
  * restore each other's changes. `scripts/wip` uses refs/worktree/*, which git

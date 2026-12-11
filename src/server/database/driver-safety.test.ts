@@ -81,6 +81,9 @@ const FORBIDDEN: Rule[] = [
       "src/server/test-utils/database.ts",
       "src/server/test-utils/bootstrap.ts",
       "src/server/test-utils/run-tests.ts",
+      // Sizes the runner's workers against the maintenance database, before
+      // any test database exists; binds only its lock key.
+      "src/server/test-utils/worker-budget.ts",
       // The test that bans the same call in test files; it names it in a string.
       "src/server/test-utils/database.test.ts",
     ]),

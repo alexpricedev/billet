@@ -14,7 +14,7 @@
 // others, which is exactly the leak this prevents.
 //
 // So `.env.test` carries DATABASE_URL and nothing else. That is the one value
-// that has to vary per machine, and per Conductor workspace (see
+// that has to vary per machine, and per worktree (see
 // `scripts/workspace.ts` — two agents sharing a test database truncate each
 // other's tables mid-run). Everything else only ever wants one value under
 // test, and wants it whether or not the developer has an `.env` at all.
