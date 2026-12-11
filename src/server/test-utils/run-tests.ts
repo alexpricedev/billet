@@ -20,7 +20,11 @@
 
 import { cpus } from "node:os";
 import { SQL } from "bun";
-import { reserveWorkers } from "./worker-budget";
+import { CONNECTIONS_PER_WORKER, reserveWorkers } from "./worker-budget";
+
+// `services/database.ts`'s pool cap, which every `cli.ts` process opens.
+const MIGRATION_POOL_MAX = 10;
+
 import {
   quoteIdent,
   withDatabase,
@@ -111,25 +115,32 @@ const migrateAll = async (): Promise<void> => {
     }
   }
 
-  // In parallel: N migration processes rather than N sequential ones, since
-  // after the first run they all no-op and the cost is process startup.
-  const results = await Promise.all(
-    names.map(async (name) => {
-      const proc = Bun.spawn(
-        ["bun", "run", "src/server/database/cli.ts", "up"],
-        {
-          env: {
-            ...process.env,
-            NODE_ENV: "test",
-            DATABASE_URL: withDatabase(baseUrl, name),
-          },
-          stdout: "pipe",
-          stderr: "inherit",
-        },
-      );
-      return (await proc.exited) === 0;
-    }),
+  // Several at once rather than N sequential ones, since after the first run
+  // they all no-op and the cost is process startup. Not all N at once: each is
+  // a `cli.ts` process on the app pool, up to MIGRATION_POOL_MAX connections, so
+  // the batch is sized to fit inside what this run reserved for its workers.
+  const batch = Math.max(
+    1,
+    Math.floor((WORKERS * CONNECTIONS_PER_WORKER) / MIGRATION_POOL_MAX),
   );
+  const migrate = async (name: string): Promise<boolean> => {
+    const proc = Bun.spawn(["bun", "run", "src/server/database/cli.ts", "up"], {
+      env: {
+        ...process.env,
+        NODE_ENV: "test",
+        DATABASE_URL: withDatabase(baseUrl, name),
+      },
+      stdout: "pipe",
+      stderr: "inherit",
+    });
+    return (await proc.exited) === 0;
+  };
+  const results: boolean[] = [];
+  for (let i = 0; i < names.length; i += batch) {
+    results.push(
+      ...(await Promise.all(names.slice(i, i + batch).map(migrate))),
+    );
+  }
 
   if (results.some((ok) => !ok)) {
     console.error("Migration failed");
