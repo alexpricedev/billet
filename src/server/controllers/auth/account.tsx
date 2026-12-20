@@ -19,6 +19,7 @@ import { teamsEnabled } from "../../services/teams-mode";
 import type { AccountState } from "../../templates/account";
 import { Account } from "../../templates/account";
 import { render404 } from "../../utils/errors";
+import { type FlashMessage, getFlashCookie } from "../../utils/flash";
 import { redirect, render } from "../../utils/response";
 import { stateHelpers } from "../../utils/state";
 import { readPassword } from "./form-guard";
@@ -63,6 +64,11 @@ export const account = {
     // someone finds their team. One query, and only when the flag is on.
     const membership = teamsEnabled() ? await getMembership(ctx.user.id) : null;
 
+    // Connecting or disconnecting a sign-in provider ends here from another
+    // controller, with a line naming the provider — so it rides the cross-page
+    // "message" key, as on /login, rather than this page's own state.
+    const message = getFlashCookie<Partial<FlashMessage>>(req, "message");
+
     return render(
       <Account
         mode={authMode()}
@@ -77,6 +83,7 @@ export const account = {
             : null
         }
         state={getFlash(req)}
+        message={message.text ? (message as FlashMessage) : undefined}
         csrfToken={csrfToken}
         resendCsrfToken={resendCsrfToken}
         passwordCsrfToken={passwordCsrfToken}

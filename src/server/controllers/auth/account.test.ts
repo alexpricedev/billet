@@ -1,6 +1,10 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { clearRateLimitLog } from "../../middleware/rate-limit";
-import { createBunRequest, findSetCookie } from "../../test-utils/bun-request";
+import {
+  createBunRequest,
+  findSetCookie,
+  getSetCookieHeaders,
+} from "../../test-utils/bun-request";
 import { testDatabase } from "../../test-utils/database";
 import { cleanupTestData, withIndexingAllowed } from "../../test-utils/helpers";
 
@@ -27,6 +31,7 @@ import {
   createAuthenticatedSession,
   getSessionContextFromDB,
 } from "../../services/sessions";
+import { type FlashMessage, setFlashCookie } from "../../utils/flash";
 import { account } from "./account";
 
 const PASSWORD = "correct-horse-battery";
@@ -98,6 +103,32 @@ describe("Account Controller", () => {
       expect(html).toContain('action="/auth/verify/resend"');
       expect(html).toContain('action="/account/password"');
       expect(html).toContain("Email and password");
+    });
+
+    // Connecting and disconnecting a sign-in provider finish in another
+    // controller and leave their line on the cross-page key. Unread here, it
+    // would surface on whichever page happened to read that key next.
+    test("shows a message left by a flow that ended here, once", async () => {
+      const user = await findOrCreateUser("flashed@example.com");
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const request = getAccount(sessionId);
+      setFlashCookie<FlashMessage>(request, "message", {
+        text: "That Google account is already connected to a different account.",
+        type: "error",
+      });
+      const html = await (await account.index(request)).text();
+
+      expect(html).toContain(
+        "That Google account is already connected to a different account.",
+      );
+      expect(html).toContain('data-tone="danger"');
+      expect(getSetCookieHeaders(request)).toContain(
+        "flash_message=; Max-Age=0",
+      );
+
+      const again = await (await account.index(getAccount(sessionId))).text();
+      expect(again).not.toContain("already connected");
     });
 
     test("hides the resend form once the address is confirmed", async () => {

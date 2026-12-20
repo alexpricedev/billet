@@ -1,13 +1,18 @@
 import { AuthPage } from "../components/auth-page";
 import { CsrfField } from "../components/csrf-field";
 import { Flash } from "../components/flash";
+import type { ProviderKey } from "../services/oauth/types";
+import { withNext } from "../utils/next-path";
 
 export const CALLBACK_PATH = "/auth/callback";
 export const VERIFY_PATH = "/auth/verify";
+export const OAUTH_CONFIRM_PATH = "/auth/oauth/confirm";
 
 // Which link the visitor arrived on. Sign-in mints a session, confirmation
 // only stamps the address — the copy and the CSRF rules differ on that.
-export type ConfirmIntent = "sign-in" | "email-verification";
+// "identity-link" is social sign-in's confirmation: it proves the address a
+// provider wouldn't vouch for, and then signs in, so it follows sign-in's rules.
+export type ConfirmIntent = "sign-in" | "email-verification" | "identity-link";
 
 export interface AuthConfirmProps {
   intent: ConfirmIntent;
@@ -17,10 +22,22 @@ export interface AuthConfirmProps {
   csrfToken: string | null;
   /**
    * Where to go once the link is spent, already validated by the controller.
-   * Only sign-in passes one: email confirmation ends on its own page. In the
-   * body with the token, so it stays out of the URL.
+   * Only the two that sign in pass one: email confirmation ends on its own
+   * page. In the body with the token, so it stays out of the URL.
    */
   next?: string | null;
+  /**
+   * "identity-link" only: the provider the emailed link named. It goes back in
+   * the form because the POST has to say which pending identity the token is
+   * for — and only that; the identity itself is found from the token's user.
+   */
+  provider?: ProviderKey;
+  /**
+   * "identity-link" only: this isn't the browser that started the sign-in, so
+   * the POST would be refused. The page says so instead of offering a button
+   * that can't work. See the binding cookie in controllers/auth/oauth.tsx.
+   */
+  otherBrowser?: boolean;
 }
 
 const COPY = {
@@ -39,6 +56,14 @@ const COPY = {
     heading: "Confirm your email",
     subtitle: "Your link works once, so we ask before spending it",
     submit: "Confirm my email",
+  },
+  "identity-link": {
+    title: "Finish signing in - Billet",
+    description: "Finish signing in to Billet.",
+    canonicalPath: OAUTH_CONFIRM_PATH,
+    heading: "Finish signing in",
+    subtitle: "Your link works once, so we ask before spending it",
+    submit: "Finish signing in",
   },
 } as const;
 
@@ -62,9 +87,11 @@ export const AuthConfirm = ({
   token,
   csrfToken,
   next,
+  provider,
+  otherBrowser,
 }: AuthConfirmProps) => {
   const copy = COPY[intent];
-  const needsCsrf = intent === "sign-in";
+  const needsCsrf = intent !== "email-verification";
 
   return (
     <AuthPage
@@ -75,7 +102,13 @@ export const AuthConfirm = ({
       subtitle={copy.subtitle}
       footer={<a href="/">Back to home</a>}
     >
-      {needsCsrf && !csrfToken ? (
+      {otherBrowser ? (
+        <Flash
+          tone="warning"
+          title="Open this link in the browser where you started signing in, or sign in again from this device."
+          actions={[{ href: withNext("/login", next), label: "Sign in again" }]}
+        />
+      ) : needsCsrf && !csrfToken ? (
         <Flash
           tone="danger"
           title="We couldn't start a session in your browser. Check that cookies are enabled and open the link again."
@@ -86,6 +119,7 @@ export const AuthConfirm = ({
           {/* In the body rather than the action URL, so it stays out of the
               Referer header when a browser follows a link off this page. */}
           <input type="hidden" name="token" value={token} />
+          {provider && <input type="hidden" name="provider" value={provider} />}
           {next && <input type="hidden" name="next" value={next} />}
 
           <button type="submit" className="login-submit btn-primary">

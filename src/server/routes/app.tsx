@@ -15,6 +15,7 @@ import {
   devLogin,
   login,
   logout,
+  oauth,
   passwordReset,
   signup,
   verify,
@@ -85,6 +86,27 @@ export const appRoutes = {
   }),
   "/auth/verify/resend": createRouteHandler({
     POST: verify.resend,
+  }),
+  // Social sign-in. Registered unconditionally like the routes above: each
+  // 404s from inside its controller unless its provider is configured.
+  //
+  // The start is a POST so the CSRF check covers it. The callback is a GET
+  // that acts, and is not an emailed link: it needs the state cookie the start
+  // set in this browser, so there is no confirm step to add to it. The emailed
+  // link is /auth/oauth/confirm, which has one — and which Bun matches ahead
+  // of the `:provider` pattern because a literal segment wins.
+  "/auth/oauth/confirm": createRouteHandler({
+    GET: oauth.confirm.index,
+    POST: oauth.confirm.create,
+  }),
+  "/auth/oauth/:provider": createRouteHandler({
+    POST: oauth.start,
+  }),
+  "/auth/oauth/:provider/callback": createRouteHandler({
+    GET: oauth.callback,
+  }),
+  "/auth/oauth/:provider/disconnect": createRouteHandler({
+    POST: oauth.disconnect,
   }),
   "/auth/logout": createRouteHandler({
     POST: logout.create,
