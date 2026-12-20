@@ -908,6 +908,8 @@ describe("Identities service", () => {
 
   // Called directly, with no template deciding whether a button exists.
   describe("disconnectIdentity", () => {
+    const ALL_PROVIDERS = ["google", "microsoft", "github", "oidc"] as const;
+
     const github = (overrides: Partial<ProviderProfile> = {}) =>
       verified({
         provider: "github",
@@ -921,7 +923,12 @@ describe("Identities service", () => {
       if (signedIn.kind !== "signed-in") throw new Error("seed failed");
 
       expect(
-        await disconnectIdentity(signedIn.userId, "google", "magic-link"),
+        await disconnectIdentity(
+          signedIn.userId,
+          "google",
+          "magic-link",
+          ALL_PROVIDERS,
+        ),
       ).toBe(true);
       expect(await identityRows()).toHaveLength(0);
     });
@@ -932,7 +939,12 @@ describe("Identities service", () => {
       if (signedIn.kind !== "signed-in") throw new Error("seed failed");
 
       expect(
-        await disconnectIdentity(signedIn.userId, "google", "password"),
+        await disconnectIdentity(
+          signedIn.userId,
+          "google",
+          "password",
+          ALL_PROVIDERS,
+        ),
       ).toBe(false);
       expect(await identityRows()).toHaveLength(1);
     });
@@ -941,7 +953,9 @@ describe("Identities service", () => {
       const userId = await seedProvenUser("alex@example.com", "real-hash");
       await resolveIdentity(verified(), "connect", userId);
 
-      expect(await disconnectIdentity(userId, "google", "password")).toBe(true);
+      expect(
+        await disconnectIdentity(userId, "google", "password", ALL_PROVIDERS),
+      ).toBe(true);
       expect(await identityRows()).toHaveLength(0);
     });
 
@@ -951,15 +965,39 @@ describe("Identities service", () => {
       await resolveIdentity(github(), "connect", signedIn.userId);
 
       expect(
-        await disconnectIdentity(signedIn.userId, "google", "password"),
+        await disconnectIdentity(
+          signedIn.userId,
+          "google",
+          "password",
+          ALL_PROVIDERS,
+        ),
       ).toBe(true);
 
       const rows = await identityRows();
       expect(rows.map((row) => row.provider)).toEqual(["github"]);
       // Which is now the last way in.
       expect(
-        await disconnectIdentity(signedIn.userId, "github", "password"),
+        await disconnectIdentity(
+          signedIn.userId,
+          "github",
+          "password",
+          ALL_PROVIDERS,
+        ),
       ).toBe(false);
+    });
+
+    test("an identity from a provider no longer enabled does not count as a way in", async () => {
+      const signedIn = await resolveIdentity(verified(), "sign-in");
+      if (signedIn.kind !== "signed-in") throw new Error("seed failed");
+      await resolveIdentity(github(), "connect", signedIn.userId);
+
+      // GitHub has been switched off, so Google is the only way in left.
+      expect(
+        await disconnectIdentity(signedIn.userId, "google", "password", [
+          "google",
+        ]),
+      ).toBe(false);
+      expect(await identityRows()).toHaveLength(2);
     });
 
     test("a pending identity does not count as a way in", async () => {
@@ -968,7 +1006,12 @@ describe("Identities service", () => {
       await requestConfirmation(unverified());
 
       expect(
-        await disconnectIdentity(signedIn.userId, "google", "password"),
+        await disconnectIdentity(
+          signedIn.userId,
+          "google",
+          "password",
+          ALL_PROVIDERS,
+        ),
       ).toBe(false);
     });
 
@@ -979,7 +1022,12 @@ describe("Identities service", () => {
       await resolveIdentity(github(), "connect", other);
 
       expect(
-        await disconnectIdentity(signedIn.userId, "google", "password"),
+        await disconnectIdentity(
+          signedIn.userId,
+          "google",
+          "password",
+          ALL_PROVIDERS,
+        ),
       ).toBe(false);
     });
 
@@ -987,12 +1035,17 @@ describe("Identities service", () => {
       const userId = await seedProvenUser("alex@example.com", "real-hash");
       await requestConfirmation(unverified());
 
-      expect(await disconnectIdentity(userId, "google", "magic-link")).toBe(
-        false,
-      );
-      expect(await disconnectIdentity(userId, "microsoft", "magic-link")).toBe(
-        false,
-      );
+      expect(
+        await disconnectIdentity(userId, "google", "magic-link", ALL_PROVIDERS),
+      ).toBe(false);
+      expect(
+        await disconnectIdentity(
+          userId,
+          "microsoft",
+          "magic-link",
+          ALL_PROVIDERS,
+        ),
+      ).toBe(false);
       expect(await identityRows()).toHaveLength(1);
     });
 
@@ -1006,7 +1059,9 @@ describe("Identities service", () => {
         theirs,
       );
 
-      expect(await disconnectIdentity(mine, "google", "magic-link")).toBe(true);
+      expect(
+        await disconnectIdentity(mine, "google", "magic-link", ALL_PROVIDERS),
+      ).toBe(true);
 
       const rows = await identityRows();
       expect(rows).toHaveLength(1);
@@ -1016,7 +1071,7 @@ describe("Identities service", () => {
     test("the identity can be connected again afterwards", async () => {
       const userId = await seedProvenUser("alex@example.com");
       await resolveIdentity(verified(), "connect", userId);
-      await disconnectIdentity(userId, "google", "magic-link");
+      await disconnectIdentity(userId, "google", "magic-link", ALL_PROVIDERS);
 
       expect(await resolveIdentity(verified(), "connect", userId)).toEqual({
         kind: "connected",
@@ -1040,8 +1095,18 @@ describe("Identities service", () => {
         );
 
         const [a, b] = await Promise.all([
-          disconnectIdentity(signedIn.userId, "google", "password"),
-          disconnectIdentity(signedIn.userId, "github", "password"),
+          disconnectIdentity(
+            signedIn.userId,
+            "google",
+            "password",
+            ALL_PROVIDERS,
+          ),
+          disconnectIdentity(
+            signedIn.userId,
+            "github",
+            "password",
+            ALL_PROVIDERS,
+          ),
         ]);
 
         // Whichever order they land in, exactly one identity must survive.

@@ -749,6 +749,27 @@ describe("OAuth Controller", () => {
         );
       });
 
+      test("doesn't call any other error a cancellation", async () => {
+        const browser = await new Browser().visit();
+        const started = await browser.start("google", { next: "/todos" });
+        const state = new URL(
+          started.res.headers.get("location") as string,
+        ).searchParams.get("state") as string;
+
+        const { res } = await browser.comeBack("google", {
+          error: "invalid_scope",
+          error_description: "<b>Scope not allowed</b>",
+          state,
+        });
+
+        expect(res.headers.get("location")).toBe("/login?next=%2Ftodos");
+        expect(browser.flash()).toEqual({
+          type: "error",
+          text: "Google couldn't sign you in. Try again, or sign in another way.",
+        });
+        expect(exchange).not.toHaveBeenCalled();
+      });
+
       // An error is only believed from a callback that passes the state
       // check. Otherwise any link could put this line on the login page.
       test("checks the state before it believes the error", async () => {

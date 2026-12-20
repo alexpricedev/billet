@@ -277,7 +277,7 @@ describe("Email Service", () => {
 
       const message = mockProvider.sentMessages[0];
       const line =
-        "GitHub was connected to your account. If this wasn't you, disconnect it from your account page and sign out of other devices.";
+        "GitHub was connected to your account. If this wasn't you, someone else may be signed in to your account: disconnect it from your account page straight away.";
 
       expect(message.subject).toBe("GitHub was connected to your account");
       expect(message.to.email).toBe("owner@example.com");

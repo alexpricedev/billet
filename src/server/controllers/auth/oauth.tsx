@@ -398,21 +398,30 @@ export const oauth = {
     const label = providerLabel(provider);
     const url = new URL(req.url);
 
-    // The provider's way of saying the visitor said no — or that the app
-    // registration is wrong, which is why the code is worth a log line. Only
-    // the code: `error_description` is the provider's free text.
+    // `access_denied` is the visitor saying no. Anything else — a bad scope,
+    // a misconfigured registration, the provider's own outage — is a failure,
+    // and calling it "cancelled" would send the visitor round the same loop.
+    // Only the code is logged: `error_description` is the provider's free text.
     const providerError = url.searchParams.get("error");
     if (providerError !== null) {
+      const errorCode = oauthErrorCode({ error: providerError });
       log.warn(
         "oauth",
-        `${provider} returned an error: ${oauthErrorCode({ error: providerError }) ?? "unrecognised"}`,
+        `${provider} returned an error: ${errorCode ?? "unrecognised"}`,
       );
-      return leave(
-        req,
-        backTo(state.intent, state.next),
-        "warning",
-        `Sign-in with ${label} was cancelled.`,
-      );
+      return errorCode === "access_denied"
+        ? leave(
+            req,
+            backTo(state.intent, state.next),
+            "warning",
+            `Sign-in with ${label} was cancelled.`,
+          )
+        : leave(
+            req,
+            backTo(state.intent, state.next),
+            "error",
+            `${label} couldn't sign you in. Try again, or sign in another way.`,
+          );
     }
 
     const code = url.searchParams.get("code");
@@ -566,7 +575,12 @@ export const oauth = {
 
     // The rule about keeping a way in is the service's, inside its DELETE.
     // Whatever the page showed, this is where it is decided.
-    const removed = await disconnectIdentity(ctx.user.id, provider, authMode());
+    const removed = await disconnectIdentity(
+      ctx.user.id,
+      provider,
+      authMode(),
+      enabledProviders(),
+    );
 
     if (!removed) {
       // Refused, or there was nothing to remove — a second submit of a form

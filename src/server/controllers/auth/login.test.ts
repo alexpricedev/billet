@@ -592,7 +592,7 @@ describe("Login Controller", () => {
         findSetCookie(request, "flash_state") as string,
       );
       expect(flash).toContain("no-password");
-      expect(flash).toContain("created before password sign-in");
+      expect(flash).toContain("doesn't have a password yet");
       expect(flash).not.toContain("Invalid email or password");
       expect(findSetCookie(request, "session_id")).toBeUndefined();
     });
@@ -617,7 +617,7 @@ describe("Login Controller", () => {
       });
       const html = await (await login.index(get)).text();
 
-      expect(html).toContain("created before password sign-in");
+      expect(html).toContain("doesn't have a password yet");
       expect(html).toContain(
         'href="/forgot-password?email=linkonly%40example.com"',
       );
@@ -631,7 +631,7 @@ describe("Login Controller", () => {
       const { setFlash } = stateHelpers<LoginState>();
       setFlash(request, {
         state: "no-password",
-        error: "This account was created before password sign-in.",
+        error: "This account doesn't have a password yet.",
       });
 
       const html = await (await login.index(request)).text();

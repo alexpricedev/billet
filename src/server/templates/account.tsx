@@ -48,9 +48,9 @@ export interface AccountProps {
   // for its start route. Empty — the default — when none is configured, and
   // then there is no "Sign-in methods" section at all.
   providers?: ProviderChoice[];
-  // Every provider identity connected to the account, including one whose
-  // provider this deployment no longer enables: it isn't listed, but it still
-  // counts as a way in, as it does in `disconnectIdentity`.
+  // Every provider identity connected to the account. One whose provider this
+  // deployment no longer enables is neither listed nor counted as a way in,
+  // as in `disconnectIdentity`: it signs nobody in.
   identities?: Pick<Identity, "provider" | "email">[];
   // A token per connected provider, bound to its disconnect path.
   disconnectCsrfTokens?: Partial<Record<ProviderChoice["key"], string>>;
@@ -91,8 +91,10 @@ const SignInMethods = ({
   // one; in password mode it takes a password or another connected identity.
   // This only decides what to draw — the rule itself is the WHERE of the
   // DELETE in `disconnectIdentity`, which a hand-made POST still meets.
-  const lastWayIn =
-    mode === "password" && !hasPassword && identities.length <= 1;
+  const usable = identities.filter(({ provider }) =>
+    providers.some((choice) => choice.key === provider),
+  );
+  const lastWayIn = mode === "password" && !hasPassword && usable.length <= 1;
 
   return (
     <section className="account-section card">
@@ -251,7 +253,7 @@ export const Account = ({
         <p className="text-tertiary">
           {hasPassword
             ? "Changing your password signs you out of every other device."
-            : "This account was created before password sign-in and doesn't have one yet. Set a password to sign in with it from now on. Like a change, it signs you out of every other device."}
+            : "This account doesn't have a password yet. Set one to sign in with it from now on. Like a change, it signs you out of every other device."}
         </p>
 
         <form method="POST" action="/account/password">
