@@ -40,7 +40,8 @@ export interface UserToken {
 export type UserTokenType =
   | "magic_link"
   | "password_reset"
-  | "email_verification";
+  | "email_verification"
+  | "identity_link";
 
 const MINUTE_MS = 60 * 1000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -55,6 +56,8 @@ const TOKEN_TTL_MS: Record<UserTokenType, number> = {
   // Long: proves address ownership only. The user already has a session, so an
   // expired link is pure friction with no security upside.
   email_verification: 24 * HOUR_MS,
+  // Short, for magic_link's reason: confirming a provider identity signs in.
+  identity_link: 15 * MINUTE_MS,
 };
 
 // What the emails carrying these tokens tell the recipient. Derived from the
@@ -65,6 +68,8 @@ export const PASSWORD_RESET_EXPIRY_MINUTES =
   TOKEN_TTL_MS.password_reset / MINUTE_MS;
 export const EMAIL_VERIFICATION_EXPIRY_HOURS =
   TOKEN_TTL_MS.email_verification / HOUR_MS;
+export const IDENTITY_LINK_EXPIRY_MINUTES =
+  TOKEN_TTL_MS.identity_link / MINUTE_MS;
 
 export type AuthResult =
   | { success: true; user: User; sessionId: string }
@@ -286,13 +291,21 @@ export const verifyMagicLink = async (
 };
 
 /**
- * Delete expired rows from the two auth tables.
+ * Delete expired rows from the three auth tables.
  *
  * Not a correctness measure — every read in this file, `sessions.ts` and
  * `csrf.ts` already filters `expires_at > CURRENT_TIMESTAMP`, so an expired row
  * is inert whether or not it is still here. What it buys is bloat (guest
  * sessions churn faster than anything else in the schema) and retention: a
  * spent `user_tokens` row keeps a live-looking `token_hash` indefinitely.
+ *
+ * `user_identities` has no `expires_at`. A pending row (`confirmed_at IS NULL`)
+ * is only ever confirmed by an `identity_link` token, so once that token's
+ * lifetime has passed since the row was written nothing can confirm it, and it
+ * is inert in the same way: every lookup in `identities.ts` matches confirmed
+ * rows only. It still holds a provider subject and an address for someone who
+ * never finished signing in, which is the retention half. A confirmed row is
+ * a credential and is never swept, however old.
  *
  * Scoped to auth's own tables on purpose. `organization_invites` expires too,
  * but auth must not import the team surface — `cleanup.ts` composes the two.
@@ -309,5 +322,13 @@ export const cleanupExpired = async (): Promise<void> => {
   await db`
     DELETE FROM sessions
     WHERE expires_at < CURRENT_TIMESTAMP
+  `;
+
+  const pendingCutoff = new Date(Date.now() - TOKEN_TTL_MS.identity_link);
+
+  await db`
+    DELETE FROM user_identities
+    WHERE confirmed_at IS NULL
+      AND created_at < ${pendingCutoff.toISOString()}
   `;
 };
