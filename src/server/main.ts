@@ -17,7 +17,7 @@ import {
   withSecurityHeaders,
 } from "./utils/security-headers";
 import { registerShutdown } from "./utils/shutdown";
-import { startupLines } from "./utils/startup";
+import { providerLines, startupLines } from "./utils/startup";
 
 validateEnv();
 await runMigrations();
@@ -74,4 +74,8 @@ for (const line of startupLines({
   } else {
     log.info("server", line);
   }
+}
+
+for (const line of providerLines()) {
+  log.detail("oauth", line);
 }

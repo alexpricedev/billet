@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { devLoginUrl } from "../services/dev-login";
-import { startupLines } from "./startup";
+import { providerLines, startupLines } from "./startup";
 
 // link() reads the terminal for itself, so the cases that want real links pin
 // one and the rest pin its absence.
@@ -134,5 +134,50 @@ describe("pretty, where links don't render", () => {
       "Sign in as user",
       devLoginUrl(PORT, "user"),
     ]);
+  });
+});
+
+describe("providerLines", () => {
+  const PROVIDER_KEYS = [
+    "GOOGLE_CLIENT_ID",
+    "GOOGLE_CLIENT_SECRET",
+    "GITHUB_CLIENT_ID",
+    "GITHUB_CLIENT_SECRET",
+    "OIDC_ISSUER",
+    "OIDC_CLIENT_ID",
+    "OIDC_CLIENT_SECRET",
+    "OIDC_NAME",
+  ];
+
+  afterEach(() => {
+    for (const key of PROVIDER_KEYS) {
+      delete process.env[key];
+    }
+  });
+
+  test("nothing when no provider is configured", () => {
+    expect(providerLines()).toEqual([]);
+  });
+
+  // Built from APP_URL, not the bound port: it is what gets registered in the
+  // provider's console.
+  test("one line per enabled provider, with the callback URL to register", () => {
+    Object.assign(process.env, {
+      OIDC_ISSUER: "https://id.example.com",
+      OIDC_CLIENT_ID: "oidc-id",
+      OIDC_CLIENT_SECRET: "oidc-secret",
+      OIDC_NAME: "Acme SSO",
+      GOOGLE_CLIENT_ID: "google-id",
+      GOOGLE_CLIENT_SECRET: "google-secret",
+      GITHUB_CLIENT_ID: "github-id",
+    });
+
+    const lines = providerLines();
+
+    expect(lines).toEqual([
+      "Google sign-in enabled, callback URL: http://localhost:3000/auth/oauth/google/callback",
+      "Acme SSO sign-in enabled, callback URL: http://localhost:3000/auth/oauth/oidc/callback",
+    ]);
+    expect(lines.join("\n")).not.toContain("secret");
   });
 });
