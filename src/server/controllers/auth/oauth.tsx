@@ -45,7 +45,7 @@ import {
 import { AuthConfirm, OAUTH_CONFIRM_PATH } from "../../templates/auth-confirm";
 import { IdentityConfirmSent } from "../../templates/identity-confirm-sent";
 import { appUrl } from "../../utils/app-url";
-import { computeHMAC } from "../../utils/crypto";
+import { computeHMAC, generateSecureToken } from "../../utils/crypto";
 import { render404 } from "../../utils/errors";
 import { type FlashMessage, setFlashCookie } from "../../utils/flash";
 import { safeNextPath, withNext } from "../../utils/next-path";
@@ -155,9 +155,11 @@ const signIn = async (
  *
  * `rawToken` is null when the address has had its limit, or its account
  * already has a different identity from this provider. Neither may be told
- * apart from a send by whoever is looking at the response, so the body and the
- * status don't depend on it. The binding cookie does — it has to exist for the
- * link to work, and there is no link without a token.
+ * apart from a send by whoever is looking at the response, so the body, the
+ * status and the cookies don't depend on it: with no token, the binding cookie
+ * is cut from a throwaway one and matches nothing. The send itself is awaited,
+ * as /login's magic link is, so the timing still differs by a mail round trip
+ * — the same trade the rest of auth makes.
  */
 const sendConfirmation = async (
   req: BunRequest,
@@ -192,9 +194,9 @@ const sendConfirmation = async (
         SOMETHING_WRONG,
       );
     }
-
-    bindToThisBrowser(req, result.rawToken);
   }
+
+  bindToThisBrowser(req, result.rawToken ?? generateSecureToken());
 
   return render(<IdentityConfirmSent providerLabel={label} />);
 };
@@ -211,6 +213,21 @@ const finish = async (
 
   switch (result.kind) {
     case "signed-in":
+      // Rule C just joined an account that already existed. The provider
+      // vouched for the address, so this is almost always its owner — but a
+      // new way in is worth a line to the inbox in case the vouching was
+      // wrong. As with connect, a failed send doesn't undo it.
+      if (result.linked) {
+        try {
+          await getEmailService().sendIdentityConnectedEmail({
+            to: { email: result.linked.email },
+            providerName: label,
+            accountUrl: appUrl("/account"),
+          });
+        } catch (error) {
+          log.error("oauth", `failed to send connected notice: ${error}`);
+        }
+      }
       return signIn(req, result.userId, state.next);
 
     case "connected":
@@ -235,6 +252,14 @@ const finish = async (
         "/account",
         "success",
         `${label} is now connected to your account.`,
+      );
+
+    case "unproven-account":
+      return leave(
+        req,
+        "/account",
+        "error",
+        `Confirm your email address before connecting ${label}.`,
       );
 
     case "already-connected":

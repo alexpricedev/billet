@@ -241,6 +241,16 @@ describe("Account Controller", () => {
       `;
     };
 
+    // Connecting needs a proven address, so the page only offers it to one.
+    const provenUser = async (email: string) => {
+      const user = await findOrCreateUser(email);
+      await db`
+        UPDATE users SET email_verified_at = CURRENT_TIMESTAMP
+        WHERE id = ${user.id}
+      `;
+      return user;
+    };
+
     const pageFor = async (sessionId: string) =>
       (await account.index(getAccount(sessionId))).text();
 
@@ -255,9 +265,26 @@ describe("Account Controller", () => {
       expect(html).not.toContain("/auth/oauth/");
     });
 
+    test("offers no Connect while the address is unproven", async () => {
+      enableProviders("google", "github");
+      process.env.AUTH_MODE = "magic-link";
+      const user = await findOrCreateUser("unproven@example.com");
+      await connect(user.id, "google", "unproven@gmail.com");
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const html = await pageFor(sessionId);
+
+      expect(html).toContain(
+        "Confirm your email address above to connect a provider.",
+      );
+      expect(providerForms(html).map((form) => form.action)).toEqual([
+        "/auth/oauth/google/disconnect",
+      ]);
+    });
+
     test("offers every enabled provider, in the fixed order, to an account with none", async () => {
       enableProviders("oidc", "github", "google");
-      const user = await findOrCreateUser("fresh@example.com");
+      const user = await provenUser("fresh@example.com");
       const sessionId = await createAuthenticatedSession(user.id);
 
       const html = await pageFor(sessionId);
@@ -281,7 +308,7 @@ describe("Account Controller", () => {
     test("shows a connected provider with its address and a disconnect form of its own", async () => {
       enableProviders("google", "github");
       process.env.AUTH_MODE = "magic-link";
-      const user = await findOrCreateUser("linked@example.com");
+      const user = await provenUser("linked@example.com");
       await connect(user.id, "google", "linked@gmail.com");
       const sessionId = await createAuthenticatedSession(user.id);
 

@@ -32,10 +32,14 @@ import type { ProviderKey, ProviderProfile } from "./oauth/types";
 export type IdentityIntent = "sign-in" | "connect";
 
 export type ResolveIdentityResult =
-  // Sign in as this user. The controller regenerates the session.
-  | { kind: "signed-in"; userId: string }
+  // Sign in as this user. The controller regenerates the session. `linked` is
+  // set when rule C has just given an account that already existed a new way
+  // in, and carries the address its owner is told at.
+  | { kind: "signed-in"; userId: string; linked?: { email: string } }
   // Rule B attached the identity to the signed-in user.
   | { kind: "connected" }
+  // Connect, refused: the signed-in account's address has never been proven.
+  | { kind: "unproven-account" }
   // Connect, and the identity is already on the signed-in user's account.
   | { kind: "already-connected" }
   // Connect, and the identity is on someone else's account. It stays there.
@@ -62,9 +66,18 @@ export const MAX_CONFIRMATION_EMAILS = 3;
 // reaching the INSERT and failing it with a 500.
 const MAX_EMAIL_LENGTH = 255;
 
+// One bare address, `local@domain`, and nothing a mail header could read as
+// more: no whitespace, angle brackets, quotes, commas or semicolons, and one
+// `@`. A generic issuer can put anything in the claim, and a display-name form
+// such as `x <victim@corp.com>` would reach a mailbox the account isn't named
+// for.
+const BARE_ADDRESS = /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[^\s@<>"',;]+$/;
+
 const normalizeEmail = (email: string | null): string | null => {
   const normalized = email?.toLowerCase().trim();
-  return normalized && normalized.length <= MAX_EMAIL_LENGTH
+  return normalized &&
+    normalized.length <= MAX_EMAIL_LENGTH &&
+    BARE_ADDRESS.test(normalized)
     ? normalized
     : null;
 };
@@ -188,23 +201,25 @@ const afterConflict = async (
  * under that lock.
  *
  * `verified` only applies to a row this creates. An existing account's
- * `email_verified_at` is claimUnprovenAccount's to set.
+ * `email_verified_at` is claimUnprovenAccount's to set. `created` says which
+ * it was: `xmax` is zero on a freshly inserted row and set on one the
+ * conflict branch updated.
  */
 const findOrCreateUserLocked = async (
   sql: SQL,
   email: string,
   verified: boolean,
-): Promise<string> => {
+): Promise<{ id: string; created: boolean }> => {
   const rows = await sql`
     INSERT INTO users (id, email, email_verified_at)
     VALUES (
       ${randomUUID()}, ${email}, ${verified ? new Date().toISOString() : null}
     )
     ON CONFLICT (email) DO UPDATE SET email = users.email
-    RETURNING id
+    RETURNING id, (xmax = 0) AS created
   `;
 
-  return rows[0].id as string;
+  return { id: rows[0].id as string, created: rows[0].created === true };
 };
 
 /**
@@ -275,7 +290,7 @@ const requestConfirmation = async (
   profile: ProviderProfile,
   email: string,
 ): Promise<ResolveIdentityResult> => {
-  const userId = await findOrCreateUserLocked(sql, email, false);
+  const { id: userId } = await findOrCreateUserLocked(sql, email, false);
 
   // What the caller sees whenever no email should go out. Same kind, same
   // address, so the page can't tell a visitor which of the reasons applied —
@@ -367,7 +382,23 @@ export const resolveIdentity = async (
 
     // Rule B. The signed-in user is the person who just authenticated at the
     // provider, so the provider's email neither has to match nor be verified.
+    //
+    // But only once the account's own address is proven. A password-mode
+    // signup signs in before its address is confirmed, so an attacker can
+    // register someone else's address; an identity they connected then would
+    // outlive every way the real owner later proves it — a reset, the verify
+    // link, a magic link — none of which clear identities. Refusing here keeps
+    // one invariant instead: an account holding a confirmed identity has a
+    // proven address, since rules C and D prove it as they attach one.
+    // FOR UPDATE, so a proof can't land between this read and the insert.
     if (intent === "connect" && currentUserId) {
+      const [account] = await sql`
+        SELECT email_verified_at FROM users
+        WHERE id = ${currentUserId}
+        FOR UPDATE
+      `;
+      if (!account?.email_verified_at) return { kind: "unproven-account" };
+
       return (await attachConfirmed(sql, currentUserId, profile, intent))
         ? { kind: "connected" }
         : afterConflict(sql, profile, intent, currentUserId);
@@ -383,11 +414,15 @@ export const resolveIdentity = async (
     // Rule C. The provider vouches for the address, which is what a followed
     // magic link proves — so it is enough to create the account verified, or
     // to join the one that already has this address.
-    const userId = await findOrCreateUserLocked(sql, email, true);
+    const { id: userId, created } = await findOrCreateUserLocked(
+      sql,
+      email,
+      true,
+    );
     await claimUnprovenAccount(sql, userId);
 
     return (await attachConfirmed(sql, userId, profile, intent))
-      ? { kind: "signed-in", userId }
+      ? { kind: "signed-in", userId, ...(created ? {} : { linked: { email } }) }
       : afterConflict(sql, profile, intent);
   });
 };
