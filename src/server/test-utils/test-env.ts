@@ -69,6 +69,32 @@ for (const [key, value] of Object.entries(TEST_ENV)) {
   process.env[key] = value;
 }
 
+// Social sign-in is off unless a test turns a provider on, so these are pinned
+// unset rather than to a value: a provider exists when its variables do. A
+// developer trying Google locally has the pair in `.env`, and without this
+// every login page in the suite would grow a button. Spelled out rather than
+// imported from `services/oauth/providers.ts`, because a preload should run
+// before the app's modules, not load them; `providers.test.ts` fails if this
+// list falls behind that one.
+const UNSET = [
+  "GOOGLE_CLIENT_ID",
+  "GOOGLE_CLIENT_SECRET",
+  "GITHUB_CLIENT_ID",
+  "GITHUB_CLIENT_SECRET",
+  "MICROSOFT_CLIENT_ID",
+  "MICROSOFT_CLIENT_SECRET",
+  "MICROSOFT_TENANT",
+  "OIDC_ISSUER",
+  "OIDC_CLIENT_ID",
+  "OIDC_CLIENT_SECRET",
+  "OIDC_NAME",
+  "OIDC_SCOPES",
+];
+
+for (const key of UNSET) {
+  delete process.env[key];
+}
+
 // DATABASE_URL is the one variable this file does not pin, only rewrite: under
 // `bun test --parallel` each worker needs its own database, because every file
 // truncates every table. See `worker-database.ts` for why worker 1 keeps the

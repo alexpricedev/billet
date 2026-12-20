@@ -1,6 +1,12 @@
 import { AUTH_MODES, isAuthMode } from "../services/auth-mode";
 import { devLoginProblem } from "../services/dev-login";
 import { log } from "../services/logger";
+import { isMicrosoftTenant } from "../services/oauth/oidc";
+import {
+  PROVIDER_ENV,
+  PROVIDER_KEYS,
+  providerEnvValue,
+} from "../services/oauth/providers";
 import { isTeamsFlagValue, TEAMS_FLAG_VALUES } from "../services/teams-mode";
 
 const REQUIRED = [
@@ -99,6 +105,70 @@ export const cookieNameProblem = (name: string): string | null =>
   name.startsWith(COOKIE_HOST_PREFIX)
     ? null
     : `SESSION_COOKIE_NAME "${name}" lacks the ${COOKIE_HOST_PREFIX} prefix, so a subdomain could set a session cookie for this host — prefer ${COOKIE_HOST_PREFIX}${name}`;
+
+// Social sign-in is configured entirely by env, a provider at a time, and a
+// provider with only some of its variables is a typo rather than a choice:
+// the button would be missing with nothing to say why, or — worse — present
+// and failing at the provider. So every problem here is fatal, and all of
+// them are reported at once, since they are usually fixed together.
+//
+// Returned rather than logged, for the same reason `urlProblem` is exported:
+// validateEnv() answers a problem with process.exit(1).
+export const oauthProblems = (): string[] => {
+  const problems: string[] = [];
+
+  for (const key of PROVIDER_KEYS) {
+    const { name, required, optional } = PROVIDER_ENV[key];
+    const set = [...required, ...optional].filter(
+      (variable) => providerEnvValue(variable) !== undefined,
+    );
+    const missing = required.filter(
+      (variable) => providerEnvValue(variable) === undefined,
+    );
+
+    if (set.length > 0 && missing.length > 0) {
+      problems.push(
+        `${name} sign-in is half-configured: ${set.join(", ")} set without ${missing.join(", ")} — set all of them, or none to leave it off`,
+      );
+    }
+  }
+
+  // The tenant becomes a path segment of the URL discovery is fetched from, so
+  // a typo is a sign-in that fails at Microsoft for every user. The check runs
+  // whenever the variable is set, enabled or not.
+  const tenant = providerEnvValue("MICROSOFT_TENANT");
+  if (tenant !== undefined && !isMicrosoftTenant(tenant)) {
+    problems.push(
+      `MICROSOFT_TENANT must be common, organizations, consumers, a tenant ID (GUID) or a tenant domain (got "${tenant}")`,
+    );
+  }
+
+  const issuer = providerEnvValue("OIDC_ISSUER");
+  if (issuer !== undefined) {
+    const issuerProblem = urlProblem("OIDC_ISSUER", issuer);
+    if (issuerProblem) {
+      problems.push(issuerProblem);
+    } else if (issuer.includes("?") || issuer.includes("#")) {
+      // OIDC Discovery §2: an issuer has no query or fragment, and the
+      // discovery URL is built by appending a path to it.
+      problems.push(
+        `OIDC_ISSUER must not contain a query string or fragment (got "${issuer}")`,
+      );
+    }
+  }
+
+  // OIDC_SCOPES replaces the default, and without `openid` the provider
+  // answers the code exchange with no ID token — every sign-in would fail
+  // after the user had already approved it.
+  const scopes = providerEnvValue("OIDC_SCOPES");
+  if (scopes !== undefined && !scopes.split(/\s+/).includes("openid")) {
+    problems.push(
+      `OIDC_SCOPES must include openid — it replaces the default "openid email profile" (got "${scopes}")`,
+    );
+  }
+
+  return problems;
+};
 
 export function validateEnv(): void {
   const isProduction = process.env.NODE_ENV === "production";
@@ -260,6 +330,17 @@ export function validateEnv(): void {
 
   if (process.env.DEV_LOGIN === "true") {
     log.detail("env", "Dev sign-in links enabled (printed at startup)");
+  }
+
+  // Social sign-in providers are optional, each on when its variables are set.
+  // Half a configuration, a tenant Microsoft wouldn't recognise or an issuer
+  // that isn't a URL is fatal: see oauthProblems above.
+  const oauthIssues = oauthProblems();
+  if (oauthIssues.length > 0) {
+    for (const issue of oauthIssues) {
+      log.error("env", issue);
+    }
+    process.exit(1);
   }
 
   // CAPTCHA_ENABLED is optional and self-contained: the proof-of-work captcha signs
