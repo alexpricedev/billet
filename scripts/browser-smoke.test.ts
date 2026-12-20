@@ -168,6 +168,15 @@ beforeAll(async () => {
       APP_URL: BASE,
       CAPTCHA_ENABLED: "true",
       TEAMS_ENABLED: "true",
+      // One social sign-in provider, so /login and /account draw their
+      // provider buttons. The issuer is this server, which has no discovery
+      // document: a click posts the real form, the start route fails to reach
+      // the "provider" and answers with a flash — the whole round trip without
+      // the browser ever leaving localhost.
+      OIDC_ISSUER: `${BASE}/smoke-issuer`,
+      OIDC_CLIENT_ID: "smoke",
+      OIDC_CLIENT_SECRET: "smoke",
+      OIDC_NAME: "Smoke SSO",
     },
     stdout: "pipe",
     stderr: "inherit",
@@ -1171,6 +1180,84 @@ describe("browser smoke", () => {
     expect(await view.evaluate<string>("window.__smoke")).toBe("same page");
   });
 
+  test("a provider button takes the button box and posts as a plain form", async () => {
+    await view.navigate(`${BASE}/login`);
+
+    // The button is a `.btn-secondary` stretched to the card, with a 16px mark
+    // beside its label. Compared against the form's own submit button rather
+    // than literals: whatever the house box is, the two share it. A variant
+    // class missing from the base selector list is what this catches — the
+    // button would keep its text and lose its height.
+    const boxes = await view.evaluate<{
+      provider: Record<string, number | string>;
+      submit: Record<string, number | string>;
+      mark: { width: number; height: number };
+      divider: { text: string; display: string; rules: number };
+      order: boolean;
+      enhanced: boolean;
+    }>(`(() => {
+      const provider = document.querySelector(".provider-buttons button");
+      const submit = document.querySelector("button.login-submit");
+      const divider = document.querySelector(".auth-divider");
+      const box = (el) => {
+        const style = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return {
+          type: el.type,
+          display: style.display,
+          height: rect.height,
+          width: rect.width,
+          paddingLeft: parseFloat(style.paddingLeft),
+          borderRadius: parseFloat(style.borderTopLeftRadius),
+          borderWidth: parseFloat(style.borderTopWidth),
+          fontSize: parseFloat(style.fontSize),
+          fontWeight: Number(style.fontWeight),
+        };
+      };
+      const mark = provider.querySelector("svg").getBoundingClientRect();
+      const rule = (pseudo) =>
+        parseFloat(getComputedStyle(divider, pseudo).height) === 1 &&
+        parseFloat(getComputedStyle(divider, pseudo).width) > 20;
+      return {
+        provider: box(provider),
+        submit: box(submit),
+        mark: { width: mark.width, height: mark.height },
+        divider: {
+          text: divider.textContent,
+          display: getComputedStyle(divider).display,
+          rules: [rule("::before"), rule("::after")].filter(Boolean).length,
+        },
+        order:
+          provider.getBoundingClientRect().bottom <= divider.getBoundingClientRect().top &&
+          divider.getBoundingClientRect().bottom <= submit.getBoundingClientRect().top,
+        // Tier 1: nothing on the page is bound to the form, so it behaves the
+        // same with JavaScript off. The auth pages ship no client bundle at
+        // all — the captcha's script is the only one, and it isn't in here.
+        enhanced: provider.matches("[data-on]") || provider.form.matches("[data-on]") ||
+          !!document.querySelector('script[src*="main"]'),
+      };
+    })()`);
+
+    expect(boxes.provider).toEqual(boxes.submit);
+    expect(boxes.provider.type).toBe("submit");
+    expect(boxes.provider.height).toBeGreaterThanOrEqual(32);
+    expect(boxes.mark).toEqual({ width: 16, height: 16 });
+    expect(boxes.divider).toEqual({ text: "or", display: "flex", rules: 2 });
+    expect(boxes.order).toBe(true);
+    expect(boxes.enhanced).toBe(false);
+
+    // The click is a form post: the CSRF token minted for this provider's
+    // start route goes with it, the route tries the issuer, and the answer is
+    // a redirect back here with the reason. A refused token would be a 403
+    // page instead.
+    await clickThrough(".provider-buttons button");
+    const answered = await until(bodyText, (text) =>
+      text.includes("We couldn't reach Smoke SSO"),
+    );
+    expect(answered).toContain("We couldn't reach Smoke SSO");
+    expect(await view.evaluate<string>("location.pathname")).toBe("/login");
+  });
+
   test("the captcha solves its proof of work in the page", async () => {
     await view.navigate(`${BASE}/login`);
 
@@ -1321,6 +1408,93 @@ describe("browser smoke", () => {
       (boxes) => agree(boxes) && boxes.anchor.height < panel.anchor.height,
     );
     expect(fallback.anchor).toEqual(fallback.button);
+  });
+
+  test("the account page's sign-in methods take the button box and post as plain forms", async () => {
+    // Continues signed in from the magic link above.
+    await view.navigate(`${BASE}/account`);
+
+    const section = await view.evaluate<{
+      heading: string;
+      name: string;
+      status: string;
+      label: string;
+      connect: {
+        type: string;
+        display: string;
+        height: number;
+        paddingLeft: number;
+        borderWidth: number;
+      };
+      reference: {
+        type: string;
+        display: string;
+        height: number;
+        paddingLeft: number;
+        borderWidth: number;
+      };
+      mark: { width: number; height: number };
+      inRow: boolean;
+      enhanced: boolean;
+    }>(`(() => {
+      const row = document.querySelector(".sign-in-method");
+      const connect = row.querySelector("button");
+      // The page's other bordered button, for a box to agree with.
+      const reference = document.createElement("button");
+      reference.type = "submit";
+      reference.className = "btn-secondary";
+      reference.textContent = "Reference";
+      row.closest("section").append(reference);
+      const box = (el) => {
+        const style = getComputedStyle(el);
+        return {
+          type: el.type,
+          display: style.display,
+          height: el.getBoundingClientRect().height,
+          paddingLeft: parseFloat(style.paddingLeft),
+          borderWidth: parseFloat(style.borderTopWidth),
+        };
+      };
+      const result = {
+        heading: row.closest("section").querySelector("h2").textContent,
+        name: row.querySelector(".sign-in-method-name").textContent,
+        status: row.querySelector(".sign-in-method-status").textContent,
+        label: connect.getAttribute("aria-label"),
+        connect: box(connect),
+        reference: box(reference),
+        mark: (({ width, height }) => ({ width, height }))(
+          row.querySelector("svg").getBoundingClientRect(),
+        ),
+        // One row: the button sits beside the name, not under it.
+        inRow:
+          connect.getBoundingClientRect().top <
+          row.querySelector(".sign-in-method-body").getBoundingClientRect().bottom,
+        // Tier 1: no binding on the button or its form, so the bundle this
+        // page does load leaves them alone and the post is the browser's own.
+        enhanced: connect.matches("[data-on]") || connect.form.matches("[data-on]"),
+      };
+      reference.remove();
+      return result;
+    })()`);
+
+    expect(section.heading).toBe("Sign-in methods");
+    expect(section.name).toBe("Smoke SSO");
+    expect(section.status).toBe("Not connected");
+    expect(section.label).toBe("Connect Smoke SSO");
+    expect(section.connect).toEqual(section.reference);
+    expect(section.connect.height).toBeGreaterThanOrEqual(32);
+    expect(section.mark).toEqual({ width: 16, height: 16 });
+    expect(section.inRow).toBe(true);
+    expect(section.enhanced).toBe(false);
+
+    // Connect is the start route with intent=connect, so a flow that can't
+    // start comes back to /account rather than /login.
+    await clickIntoView(".sign-in-method button").catch(() => {});
+    const answered = await until(bodyText, (text) =>
+      text.includes("We couldn't reach Smoke SSO"),
+    );
+    expect(answered).toContain("We couldn't reach Smoke SSO");
+    expect(await view.evaluate<string>("location.pathname")).toBe("/account");
   });
 
   test("/team fits a phone screen without scrolling sideways", async () => {

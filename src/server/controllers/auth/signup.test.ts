@@ -1,4 +1,12 @@
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  test,
+} from "bun:test";
 import { clearRateLimitLog } from "../../middleware/rate-limit";
 import { clearUsedChallenges, HONEYPOT_FIELD } from "../../services/captcha";
 import { createBunRequest, findSetCookie } from "../../test-utils/bun-request";
@@ -14,9 +22,15 @@ mock.module("../../services/database", () => ({
 }));
 
 import { findOrCreateUser } from "../../services/auth";
+import { verifyCsrfToken } from "../../services/csrf";
 import { db } from "../../services/database";
 import { createGuestSession } from "../../services/sessions";
 import { authFormPost, staleCsrfToken } from "../../test-utils/auth-form";
+import {
+  disableProviders,
+  enableProviders,
+  providerForms,
+} from "../../test-utils/oauth-providers";
 import { signup } from "./signup";
 
 const PASSWORD = "correct-horse-battery";
@@ -377,6 +391,72 @@ describe("Signup Controller", () => {
         (await signup.create(await post({ email: "flood@example.com" })))
           .status,
       ).toBe(429);
+    });
+  });
+
+  // See the twin in login.test.ts.
+  describe("provider buttons", () => {
+    const originalMode = process.env.AUTH_MODE;
+
+    afterEach(() => {
+      disableProviders();
+      if (originalMode === undefined) delete process.env.AUTH_MODE;
+      else process.env.AUTH_MODE = originalMode;
+    });
+
+    test("renders none when no provider is configured", async () => {
+      const html = await (await signup.index(get())).text();
+
+      expect(html).not.toContain("/auth/oauth/");
+      expect(html).not.toContain("Continue with");
+      expect(html).not.toContain("auth-divider");
+    });
+
+    test("renders the enabled providers in the fixed order, in both modes", async () => {
+      enableProviders("github", "microsoft");
+
+      for (const mode of ["magic-link", "password"]) {
+        process.env.AUTH_MODE = mode;
+        const html = await (await signup.index(get())).text();
+
+        expect(providerForms(html).map((form) => form.action)).toEqual([
+          "/auth/oauth/microsoft",
+          "/auth/oauth/github",
+        ]);
+        expect(html.indexOf("Continue with GitHub")).toBeLessThan(
+          html.indexOf('action="/signup"'),
+        );
+      }
+    });
+
+    test("mints each button a token for its own start route and passes the destination", async () => {
+      enableProviders("google", "oidc");
+      const sessionId = await createGuestSession();
+
+      const html = await (
+        await signup.index(
+          createBunRequest("http://localhost:3000/signup?next=%2Ftodos", {
+            method: "GET",
+            headers: { cookie: `session_id=${sessionId}` },
+          }),
+        )
+      ).text();
+      const forms = providerForms(html);
+
+      expect(forms.map((form) => form.action)).toEqual([
+        "/auth/oauth/google",
+        "/auth/oauth/oidc",
+      ]);
+      for (const { action, fields } of forms) {
+        expect(fields.intent).toBe("sign-in");
+        expect(fields.next).toBe("/todos");
+        expect(
+          await verifyCsrfToken(sessionId, "POST", action, fields._csrf),
+        ).toBe(true);
+        expect(
+          await verifyCsrfToken(sessionId, "POST", "/signup", fields._csrf),
+        ).toBe(false);
+      }
     });
   });
 });

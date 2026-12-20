@@ -36,6 +36,61 @@
   margin-bottom: var(--space-1);
 }
 
+/* Sign-in methods: one row per enabled provider — mark, name and status, then
+   the row's one action. Plain rows on hairlines, like the sections they sit
+   in. */
+.sign-in-methods {
+  list-style: none;
+  margin: var(--space-3) 0 0;
+  max-width: 34rem;
+  padding: 0;
+}
+
+.sign-in-method {
+  align-items: center;
+  display: flex;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+
+  + .sign-in-method {
+    border-top: 1px solid var(--border);
+  }
+
+  /* The section spaces a form below the paragraph above it; here the form is
+     the end of a row. */
+  form {
+    margin-top: 0;
+  }
+}
+
+.sign-in-method-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sign-in-method-name {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
+/* A provider's address can be as long as an address gets. */
+.sign-in-method-status {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* Stands where Disconnect would be when it would lock the account out. */
+.sign-in-method-note {
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin: 0;
+  max-width: 18rem;
+  text-align: right;
+}
+
 .account-details {
   display: grid;
   gap: var(--space-1) var(--space-6);
@@ -54,6 +109,20 @@
 }
 
 @media (width <= 480px) {
+  /* A button fits beside the name on a phone; a sentence doesn't, and would
+     squeeze the address into a column a few characters wide. It takes a line
+     of its own, under the name it is about. */
+  .sign-in-method {
+    flex-wrap: wrap;
+  }
+
+  .sign-in-method-note {
+    flex-basis: 100%;
+    max-width: none;
+    padding-left: calc(16px + var(--space-3));
+    text-align: left;
+  }
+
   .account-details {
     grid-template-columns: minmax(0, 1fr);
     gap: 0 0;

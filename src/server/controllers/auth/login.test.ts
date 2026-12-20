@@ -1,5 +1,6 @@
 import {
   afterAll,
+  afterEach,
   beforeEach,
   describe,
   expect,
@@ -54,6 +55,7 @@ mock.module("../../services/database", () => ({
 }));
 
 import { findOrCreateUser } from "../../services/auth";
+import { verifyCsrfToken } from "../../services/csrf";
 import { db } from "../../services/database";
 import { log } from "../../services/logger";
 import { signUpWithPassword } from "../../services/passwords";
@@ -63,6 +65,11 @@ import {
   getSessionContextFromDB,
 } from "../../services/sessions";
 import { authFormPost, staleCsrfToken } from "../../test-utils/auth-form";
+import {
+  disableProviders,
+  enableProviders,
+  providerForms,
+} from "../../test-utils/oauth-providers";
 import { login } from "./login";
 
 describe("Login Controller", () => {
@@ -864,6 +871,113 @@ describe("Login Controller", () => {
         if (originalMode === undefined) delete process.env.AUTH_MODE;
         else process.env.AUTH_MODE = originalMode;
       }
+    });
+  });
+
+  // Social sign-in. The preload pins every provider unset, so the first test
+  // is the default and the rest switch providers on.
+  describe("provider buttons", () => {
+    afterEach(() => {
+      disableProviders();
+      delete process.env.AUTH_MODE;
+    });
+
+    const get = (path = "/login", sessionId?: string) =>
+      createBunRequest(`http://localhost:3000${path}`, {
+        method: "GET",
+        ...(sessionId
+          ? { headers: { cookie: `session_id=${sessionId}` } }
+          : {}),
+      });
+
+    test("renders none when no provider is configured", async () => {
+      const html = await (await login.index(get())).text();
+
+      expect(html).not.toContain("/auth/oauth/");
+      expect(html).not.toContain("Continue with");
+      expect(html).not.toContain("auth-divider");
+    });
+
+    test("renders the enabled providers in the fixed order, above the form", async () => {
+      // Switched on out of order: the page's order is the feature's, not the
+      // environment's.
+      enableProviders("oidc", "github", "google");
+
+      const html = await (await login.index(get())).text();
+
+      expect(providerForms(html).map((form) => form.action)).toEqual([
+        "/auth/oauth/google",
+        "/auth/oauth/github",
+        "/auth/oauth/oidc",
+      ]);
+      expect(html).toContain("Continue with Google");
+      expect(html).toContain("Continue with GitHub");
+      expect(html).toContain("Continue with Acme SSO");
+      expect(html).not.toContain("Continue with Microsoft");
+      expect(html.indexOf("Continue with Acme SSO")).toBeLessThan(
+        html.indexOf('action="/login"'),
+      );
+    });
+
+    test("renders them in password mode too", async () => {
+      process.env.AUTH_MODE = "password";
+      enableProviders("microsoft");
+
+      const html = await (await login.index(get())).text();
+
+      expect(html).toContain("Continue with Microsoft");
+      expect(html).toContain('name="password"');
+    });
+
+    // A token is bound to one path, so the page's own token would be refused
+    // by the start route, and one provider's by another's.
+    test("mints each button a token for its own start route", async () => {
+      enableProviders("google", "github");
+      const sessionId = await createGuestSession();
+
+      const html = await (await login.index(get("/login", sessionId))).text();
+      const forms = providerForms(html);
+
+      expect(forms).toHaveLength(2);
+      for (const { action, fields } of forms) {
+        expect(
+          await verifyCsrfToken(sessionId, "POST", action, fields._csrf),
+        ).toBe(true);
+        expect(
+          await verifyCsrfToken(sessionId, "POST", "/login", fields._csrf),
+        ).toBe(false);
+      }
+      expect(
+        await verifyCsrfToken(
+          sessionId,
+          "POST",
+          "/auth/oauth/github",
+          forms[0].fields._csrf,
+        ),
+      ).toBe(false);
+    });
+
+    test("passes the destination through to every button", async () => {
+      enableProviders("google", "github");
+
+      const html = await (
+        await login.index(get("/login?next=%2Fcms%2Fsign-in"))
+      ).text();
+
+      expect(providerForms(html).map((form) => form.fields.next)).toEqual([
+        "/cms/sign-in",
+        "/cms/sign-in",
+      ]);
+    });
+
+    test("drops a destination that isn't a safe local path", async () => {
+      enableProviders("google");
+
+      const html = await (
+        await login.index(get("/login?next=https%3A%2F%2Fevil.example"))
+      ).text();
+
+      expect(providerForms(html)[0].fields).not.toHaveProperty("next");
     });
   });
 });

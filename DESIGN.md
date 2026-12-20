@@ -82,6 +82,26 @@ Status always pairs colour with a word or a shape. Badges use a soft surface, a 
 status text colour and a leading dot; they are never a solid saturated pill. A `<tr class="done">`
 is struck through as well as muted. Flash messages open with a bold status word.
 
+### Provider brand marks
+
+**The one exemption from "semantic tokens only".** The social sign-in buttons carry each provider's
+mark, and two of those marks are colours that aren't ours to choose: Google's branding guidelines
+require its "G" in the standard four colours, unaltered, and Microsoft's require the four-colour
+logo likewise. Drawing either in `currentColor` or a token would be the violation. So the hex values
+for those two marks are written in the SVGs in `src/server/components/provider-buttons.tsx`, and
+nowhere else.
+
+The exemption is that narrow:
+
+- It covers the fills **inside a provider's mark**. The button around it is a plain
+  `.btn-secondary` on tokens, and no stylesheet names a brand colour.
+- A mark that is one colour takes `currentColor` — GitHub's does, and so does the key the generic
+  OIDC button uses — so it themes like any other icon.
+- A new provider's mark goes in that file, in its owner's published colours or `currentColor`. A
+  brand colour anywhere else is still the first anti-pattern below.
+
+The marks are 16px, decorative (`aria-hidden`), and always beside the provider's name.
+
 ## Typography
 
 No webfont is loaded and none should be: every script and style is same-origin, which is what keeps
@@ -120,7 +140,7 @@ its sidebar; Billet has no sidebar and so no exception.)
 - Borders are 1px at `--border`; a hovered control moves to `--border-strong`, and a focused one to
   `--accent` plus a 3px `--accent-soft` ring.
 - Icons: 20px for the brand mark, the nav's menu button, a banner's tone icon and a demo card;
-  16px inside the theme toggle and a banner's dismiss ×. Stroke width 2 throughout, drawn in
+  16px inside the theme toggle, a banner's dismiss × and a sign-in provider's mark. Stroke width 2 throughout, drawn in
   `currentColor` so an icon themes for free. No emoji, no mixed icon families, and no icon
   library — the glyphs are Lucide paths inlined in the component that uses them.
 
@@ -333,7 +353,8 @@ button is `.btn-danger-solid`. The confirm names the thing being destroyed.
 
 ## Anti-patterns
 
-- New hard-coded colours, or a second palette in one page's CSS.
+- New hard-coded colours, or a second palette in one page's CSS. (Provider brand marks are the one
+  named exemption — see "Provider brand marks".)
 - Gradients, glassmorphism, glows, animated blobs.
 - Shadows on cards or inputs.
 - Uppercase tracked labels.

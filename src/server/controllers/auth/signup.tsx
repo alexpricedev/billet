@@ -24,6 +24,7 @@ import { redirect, render } from "../../utils/response";
 import { stateHelpers } from "../../utils/state";
 import { guardAuthForm, readEmail, readPassword } from "./form-guard";
 import { landingAfterAuth } from "./landing";
+import { providerChoices } from "./provider-choices";
 
 const { getFlash, setFlash } = stateHelpers<SignupState>();
 
@@ -51,10 +52,13 @@ export const signup = {
     // See login.index: the same value, rendered into the same hidden field.
     const next = safeNextPath(new URL(req.url).searchParams.get("next"));
 
+    const tokens = csrfTokens(ctx);
+
     return render(
       <Signup
         mode={authMode()}
-        csrfToken={await csrfTokens(ctx).for("/signup")}
+        csrfToken={await tokens.for("/signup")}
+        providers={await providerChoices(tokens.for)}
         state={state}
         challenge={challenge}
         next={next}

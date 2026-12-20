@@ -4,6 +4,10 @@ import { CsrfField } from "../components/csrf-field";
 import { Flash } from "../components/flash";
 import { FormField } from "../components/form-field";
 import { Honeypot } from "../components/honeypot";
+import {
+  ProviderButtons,
+  type ProviderChoice,
+} from "../components/provider-buttons";
 import { toneForMessage } from "../components/tone";
 import type { AuthMode } from "../services/auth-mode";
 import type { CaptchaChallenge } from "../services/captcha";
@@ -30,6 +34,9 @@ export interface LoginProps {
   csrfToken?: string | null;
   state?: LoginState;
   challenge?: CaptchaChallenge | null;
+  // The enabled social sign-in providers, in button order. Empty — the default
+  // — when none is configured, and then the page is exactly what it was.
+  providers?: ProviderChoice[];
   // The cross-page "message" flash, not this page's own state: something
   // finished elsewhere and sent them here to sign in.
   message?: FlashMessage;
@@ -46,6 +53,7 @@ export const Login = ({
   csrfToken,
   state,
   challenge,
+  providers = [],
   message,
   next,
 }: LoginProps) => {
@@ -91,74 +99,79 @@ export const Login = ({
           detail="We've sent you a magic link. Click it to sign in instantly."
         />
       ) : (
-        <form method="POST" action="/login">
-          <CsrfField token={csrfToken} />
-          {next && <input type="hidden" name="next" value={next} />}
-          {(state?.state === "validation-error" ||
-            state?.state === "no-password") &&
-            state.error && (
-              <Flash
-                tone="danger"
-                title={state.error}
-                // The message alone is a dead end — nothing on this page tells
-                // someone that the reset flow is also how you set a first
-                // password. Carry the address across so the reset form doesn't
-                // ask for what was typed one page earlier; the flash trims
-                // empties, so a missing email is a real case.
-                actions={
-                  state.state === "no-password"
-                    ? [
-                        {
-                          href: state.email
-                            ? `/forgot-password?email=${encodeURIComponent(state.email)}`
-                            : "/forgot-password",
-                          label: "Set your password",
-                        },
-                      ]
-                    : undefined
-                }
-              />
-            )}
+        <>
+          <ProviderButtons providers={providers} next={next} />
+          {providers.length > 0 && <p className="auth-divider">or</p>}
 
-          <FormField label="Email address" id="email">
-            <input
-              id="email"
-              name="email"
-              type="email"
-              autoComplete="email"
-              required
-              placeholder="Enter your email"
-              defaultValue={state?.email}
-            />
-          </FormField>
+          <form method="POST" action="/login">
+            <CsrfField token={csrfToken} />
+            {next && <input type="hidden" name="next" value={next} />}
+            {(state?.state === "validation-error" ||
+              state?.state === "no-password") &&
+              state.error && (
+                <Flash
+                  tone="danger"
+                  title={state.error}
+                  // The message alone is a dead end — nothing on this page tells
+                  // someone that the reset flow is also how you set a first
+                  // password. Carry the address across so the reset form doesn't
+                  // ask for what was typed one page earlier; the flash trims
+                  // empties, so a missing email is a real case.
+                  actions={
+                    state.state === "no-password"
+                      ? [
+                          {
+                            href: state.email
+                              ? `/forgot-password?email=${encodeURIComponent(state.email)}`
+                              : "/forgot-password",
+                            label: "Set your password",
+                          },
+                        ]
+                      : undefined
+                  }
+                />
+              )}
 
-          {password && (
-            <FormField label="Password" id="password">
+            <FormField label="Email address" id="email">
               <input
-                id="password"
-                name="password"
-                type="password"
-                autoComplete="current-password"
+                id="email"
+                name="email"
+                type="email"
+                autoComplete="email"
                 required
-                placeholder="Enter your password"
+                placeholder="Enter your email"
+                defaultValue={state?.email}
               />
             </FormField>
-          )}
 
-          <Honeypot />
+            {password && (
+              <FormField label="Password" id="password">
+                <input
+                  id="password"
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  placeholder="Enter your password"
+                />
+              </FormField>
+            )}
 
-          <CaptchaWidget challenge={challenge} />
+            <Honeypot />
 
-          <button type="submit" className="login-submit btn-primary">
-            {password ? "Sign in" : "Send magic link"}
-          </button>
+            <CaptchaWidget challenge={challenge} />
 
-          {password && (
-            <p className="login-aside">
-              <a href="/forgot-password">Forgot your password?</a>
-            </p>
-          )}
-        </form>
+            <button type="submit" className="login-submit btn-primary">
+              {password ? "Sign in" : "Send magic link"}
+            </button>
+
+            {password && (
+              <p className="login-aside">
+                <a href="/forgot-password">Forgot your password?</a>
+              </p>
+            )}
+          </form>
+        </>
       )}
     </AuthPage>
   );

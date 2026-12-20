@@ -1,9 +1,11 @@
 import type { BunRequest } from "bun";
+import { providerDisconnectPath } from "../../components/provider-buttons";
 import { getSessionContext, requireAuth } from "../../middleware/auth";
 import { checkCsrf } from "../../middleware/csrf";
 import { rateLimit } from "../../middleware/rate-limit";
 import { authMode, passwordAuthEnabled } from "../../services/auth-mode";
 import { createCsrfToken } from "../../services/csrf";
+import { listIdentities } from "../../services/identities";
 import { log } from "../../services/logger";
 import { atLeast, getMembership } from "../../services/organizations";
 import {
@@ -18,11 +20,13 @@ import {
 import { teamsEnabled } from "../../services/teams-mode";
 import type { AccountState } from "../../templates/account";
 import { Account } from "../../templates/account";
+import { csrfTokens } from "../../utils/csrf-tokens";
 import { render404 } from "../../utils/errors";
 import { type FlashMessage, getFlashCookie } from "../../utils/flash";
 import { redirect, render } from "../../utils/response";
 import { stateHelpers } from "../../utils/state";
 import { readPassword } from "./form-guard";
+import { providerChoices } from "./provider-choices";
 
 const { getFlash, setFlash } = stateHelpers<AccountState>();
 
@@ -69,6 +73,26 @@ export const account = {
     // "message" key, as on /login, rather than this page's own state.
     const message = getFlashCookie<Partial<FlashMessage>>(req, "message");
 
+    // The sign-in methods section: every enabled provider, and which of them
+    // this account has connected. With none enabled there is no section, so
+    // the identities aren't read either. Disconnect posts to a path of its own
+    // per provider, so each connected one needs its own token.
+    const providers = await providerChoices(csrfTokens(ctx).for);
+    const identities =
+      providers.length > 0 ? await listIdentities(ctx.user.id) : [];
+    const disconnectCsrfTokens = Object.fromEntries(
+      await Promise.all(
+        identities.map(async ({ provider }) => [
+          provider,
+          await createCsrfToken(
+            sessionId,
+            "POST",
+            providerDisconnectPath(provider),
+          ),
+        ]),
+      ),
+    );
+
     return render(
       <Account
         mode={authMode()}
@@ -87,6 +111,9 @@ export const account = {
         csrfToken={csrfToken}
         resendCsrfToken={resendCsrfToken}
         passwordCsrfToken={passwordCsrfToken}
+        providers={providers}
+        identities={identities}
+        disconnectCsrfTokens={disconnectCsrfTokens}
       />,
     );
   },
