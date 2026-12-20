@@ -232,7 +232,8 @@ export class EmailService {
    * It goes out from the same address as the auth emails, through the same
    * provider, so a fork configures email once.
    *
-   * The subject is forced onto one line, as every subject here is. The HTML
+   * The subject and any header values are forced onto one line, as every
+   * subject here is, so a value built from user input can't add a header. The HTML
    * body is sent as given: unlike the call-to-action emails, nothing here knows
    * which parts of it a user typed, so escaping them is the caller's job.
    */
@@ -246,7 +247,16 @@ export class EmailService {
         name: process.env.FROM_NAME as string,
       },
       ...(replyTo ? { replyTo: { email: replyTo } } : {}),
-      ...(email.headers ? { headers: email.headers } : {}),
+      ...(email.headers
+        ? {
+            headers: Object.fromEntries(
+              Object.entries(email.headers).map(([name, value]) => [
+                name,
+                singleLine(value),
+              ]),
+            ),
+          }
+        : {}),
       subject: singleLine(email.subject),
       html: email.html,
       text: email.text,

@@ -6,7 +6,7 @@ mock.module("./cleanup", () => ({
   runCleanupSweep: async () => {},
 }));
 
-import { JOBS, type ScheduledJob, startJobs } from "./jobs";
+import { guarded, JOBS, type ScheduledJob, startJobs } from "./jobs";
 
 /** Let the un-awaited boot runs settle. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
@@ -70,6 +70,31 @@ describe("startJobs", () => {
     } finally {
       stop();
     }
+  });
+
+  test("a run that starts while the last is still going is skipped", async () => {
+    // What a cron fire calls when a slow boot run hasn't finished yet.
+    let runs = 0;
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tick = guarded({
+      name: "slow",
+      schedule: "0 0 1 1 *",
+      run: async () => {
+        runs += 1;
+        await gate;
+      },
+    });
+
+    const first = tick();
+    await tick();
+    expect(runs).toBe(1);
+    release();
+    await first;
+    await tick();
+    expect(runs).toBe(2);
   });
 
   test("a bad schedule fails at start, not silently later", () => {

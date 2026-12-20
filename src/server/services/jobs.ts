@@ -47,15 +47,26 @@ export const JOBS: readonly ScheduledJob[] = [
 // A rejection escaping a cron callback is an unhandled rejection, which Bun
 // treats as fatal — a transient database blip during a run would take the
 // server down. Report it and try again at the next one.
-const guarded = (job: ScheduledJob) => async (): Promise<void> => {
-  try {
-    await job.run();
-  } catch (error) {
-    log.error(
-      "jobs",
-      `${job.name} failed: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+//
+// A run that starts while the job's last one is still going is skipped. Cron
+// never overlaps its own fires, but the boot run sits outside it: a slow boot
+// run can still be going when the first scheduled fire comes.
+export const guarded = (job: ScheduledJob) => {
+  let running = false;
+  return async (): Promise<void> => {
+    if (running) return;
+    running = true;
+    try {
+      await job.run();
+    } catch (error) {
+      log.error(
+        "jobs",
+        `${job.name} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    } finally {
+      running = false;
+    }
+  };
 };
 
 /**
@@ -64,8 +75,9 @@ const guarded = (job: ScheduledJob) => async (): Promise<void> => {
  * Deliberately not awaited by the caller, and nor are the boot runs — boot
  * must not wait on a job, and a failing job must not stop the server serving.
  *
- * Bun.cron over setInterval: runs of one job never overlap (the next fire is
- * computed only after the callback settles), and the job is untouched by the
+ * Bun.cron over setInterval: its fires never overlap (the next fire is
+ * computed only after the callback settles), `guarded` keeps the boot run out
+ * of their way too, and the job is untouched by the
  * happy-dom test preload that used to force an `unref` guard. A schedule
  * parses in *local* time by default, so each is pinned to its `timeZone`, UTC
  * unless it says otherwise, and doesn't move when a host's zone does. `unref`

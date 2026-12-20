@@ -320,6 +320,20 @@ describe("Email Service", () => {
       expect(message.headers).toBeUndefined();
     });
 
+    test("keeps a newline in a header value from adding a header", async () => {
+      await emailService.send({
+        to: { email: "admin@example.com" },
+        subject: "Digest",
+        html: "",
+        text: "",
+        headers: { "X-Entity-Ref-ID": "x\r\nBcc: someone@example.com" },
+      });
+
+      expect(mockProvider.sentMessages[0].headers).toEqual({
+        "X-Entity-Ref-ID": "x Bcc: someone@example.com",
+      });
+    });
+
     test("keeps a newline in the subject out of the header", async () => {
       await emailService.send({
         to: { email: "admin@example.com" },
