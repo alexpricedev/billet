@@ -54,8 +54,8 @@ absolute URLs, `//host`, backslashes (which browsers read as separators) and
 control characters are refused, the value is normalised before it reaches a
 `Location:` header, and the signed-out pages themselves are refused because
 `/login?next=/login` would loop once the visitor is signed in. Sign-in, sign-up,
-the magic-link confirm page and the signed-in bounce from a guest page all use
-it, so a page that wants to send someone back after sign-in does not need its
+the magic-link confirm page, social sign-in (§8) and the signed-in bounce from a
+guest page all use it, so a page that wants to send someone back after sign-in does not need its
 own validation.
 
 **Dev sign-in links** (`DEV_LOGIN=true`, off by default) are the one route that
@@ -284,7 +284,194 @@ want a spotless console.
   records. One-click at most registrars; verify with
   [dnssec-analyzer.verisignlabs.com](https://dnssec-analyzer.verisignlabs.com).
 
-## 8. Deliberately not implemented (yet)
+## 8. Social sign-in
+
+Optional providers (Google, Microsoft, GitHub, one generic OIDC issuer) beside either
+`AUTH_MODE`; setup is in [SOCIAL-SIGN-IN.md](SOCIAL-SIGN-IN.md). Adding one makes that provider a
+way in to every account whose address it will vouch for, so the whole question is *when a
+provider's identity may join an account*. The split in the code follows it: the clients in
+[`services/oauth/`](../src/server/services/oauth/) say who someone is at the provider, and
+[`services/identities.ts`](../src/server/services/identities.ts) alone says which account that
+is. Change the second with this section open.
+
+### The round trip
+
+| Threat | Defence |
+|---|---|
+| **Login CSRF** — a cross-site page starts a flow, or completes one with the attacker's code, and the victim carries on working in the attacker's account | Starting is a CSRF-checked `POST`, so a cross-site page (or a link prefetcher) can't begin one. Finishing needs the `state` value in the callback URL to match the one in this browser's state cookie |
+| **Authorization code interception** | PKCE (S256) on all four providers. The verifier stays in the state cookie until the code exchange, so a stolen code is worth nothing without this browser's cookies |
+| **ID token replay** | A per-flow `nonce`, sent to the provider and required back in the ID token |
+| **Callback replay** | The state cookie is deleted before anything is checked, so a callback URL works at most once whatever the outcome; the code is single-use at the provider |
+| **A connect finishing on the wrong account** | A connect records the signed-in user in the state cookie, and the callback refuses unless the same user is still signed in |
+| **Open redirect via `next`** | Through `safeNextPath` (§1) when the cookie is written and again when it is read |
+
+The state cookie is `<session cookie name>_oauth`: `HttpOnly`, `SameSite=Lax`, `Secure` in
+production, ten minutes, and it inherits the `__Host-` prefix. It is signed rather than encrypted —
+the party a PKCE verifier has to be kept from is whoever intercepts the code, and they don't hold
+this browser's cookies. The HMAC covers a context prefix as well as the payload, because flash
+cookies are signed with the same pepper and carry text a visitor typed.
+
+**The callback is a `GET` that acts, with no confirm step.** The confirm-step rule
+([EMAIL.md §5](EMAIL.md)) exists because mail scanners fetch emailed links. This URL is never
+mailed, and the state check above is what stands in for a CSRF token. Don't add a confirm step
+to it.
+
+Start and callback share the per-IP `auth` rate-limit bucket at ten a minute — one attempt spends
+two requests, so that is the five a minute `/login` allows. The captcha does not apply.
+
+### Talking to the provider
+
+- **The redirect URI is built from `APP_URL`**, never the request's `Host`.
+- **The ID token's signature is deliberately not verified.** OpenID Connect Core §3.1.3.7 (step 6)
+  allows TLS server validation to stand in for the signature when the token is received directly
+  from the token endpoint, and that is the only way
+  [`oidc.ts`](../src/server/services/oauth/oidc.ts) receives one. It is what lets this ship with
+  no JOSE dependency and no JWKS fetching. The claims are still checked: `iss` against the
+  configured issuer, `aud` (and `azp`) against this client, `exp` with sixty seconds of skew, and
+  the `nonce`. Two consequences: **do not "harden" this into a package**, and **never run that
+  decoder on a token that arrived any other way** — from a browser, a query string, a form post,
+  a header. Such a token is a string its sender wrote, and nothing here would notice.
+- **Because TLS carries that trust**, a discovery document served over `https` may not name an
+  `http` endpoint, `OIDC_ISSUER` must be `https` in production, and the document's `issuer` must
+  be the configured one.
+- **Redirects are refused** on every call to a provider (`redirect: "error"`). Following one would
+  send the client secret or an access token wherever the `Location` pointed. Each call also has a
+  five-second timeout.
+- **Userinfo is only believed about the same subject.** It is called only when the ID token has no
+  email, its `sub` must equal the ID token's, and the email and its verified flag are always read
+  from the same document — a verified flag from one never vouches for an address from the other.
+- **A provider's error text is never shown and never logged.** The visitor gets one of a few fixed
+  lines. The log gets a reason this code wrote, plus the provider's error *code* only when it is
+  shaped like one (`invalid_client`); `error_description` and response bodies go nowhere.
+- **No provider token is stored.** The access token is used for the profile calls and dropped, the
+  ID token is decoded and dropped, and the default scopes ask for no refresh token. Nothing is
+  kept that could act at the provider on a user's behalf — see [PRIVACY.md §7](PRIVACY.md).
+
+### Which email is trusted
+
+The linking rules take one boolean from the client, and each provider earns it differently:
+
+| Provider | The email is trusted when | Identity key |
+|---|---|---|
+| Google | `email_verified` is the boolean `true` | `sub` |
+| GitHub | It is the address marked both primary and verified. Any other address is not used at all | The numeric user id — never the login, which can be renamed and re-registered by someone else |
+| Microsoft | The optional claim `xms_edov` is `true`. Without it the `email` claim is whatever a tenant administrator typed, and anyone can create a tenant | The token's `iss` (which carries the tenant) and `oid` |
+| Generic OIDC | `email_verified` is the boolean `true` — not the string | `sub` |
+
+### The linking rules
+
+Checked in order on every callback, inside one transaction. Each step that can race is a single
+statement that claims its row or gets nothing back, so two simultaneous callbacks end with one row
+and two ordinary answers.
+
+- **A. A confirmed identity with this `(issuer, subject)` exists** — that is the account. An
+  identity is found this way and **never by email**; a later change of address at the provider
+  changes nothing.
+- **B. Connecting from `/account`** — attach it to the signed-in user, whatever email the provider
+  reports. They have just authenticated at both ends.
+- **C. Signing in, and the provider vouches for the email** — attach to the account with that
+  address, creating it (verified) if there is none. This is the same proof a followed magic link
+  gives.
+- **D. Signing in, and the provider does not vouch** — prove the address by email first. A
+  *pending* row is written and nothing is attached until the emailed link is followed.
+
+Around those:
+
+- **Pending rows sign nobody in.** Every lookup filters on `confirmed_at IS NOT NULL`, `/account`
+  lists confirmed identities only, and the hourly sweep deletes pending rows older than the link's
+  lifetime.
+- **An identity is never moved between accounts.** Connecting one that is confirmed on another
+  account is refused, whoever asks.
+- **One identity per provider per account.** A second from the same provider is refused; on a
+  sign-in that refusal names a fact about the account, but only to someone the provider has just
+  vouched for as the owner of its address.
+- **No email, no account.** A provider that reports no address (or one too long to be an account's)
+  is refused on sign-in. GitHub without a verified primary address lands here rather than in rule
+  D, since there is no address GitHub would stand behind to mail.
+
+### Pre-account takeover
+
+An account whose `email_verified_at` is null was created by someone who never showed they own the
+address — in password mode, anyone who typed it into `/signup`. If that was not the owner, they
+are waiting: the owner arrives later, clicks "Continue with Google", rule C joins them to the
+existing account, and the attacker still holds a password to it.
+
+So the moment an address is first proven — rule C, or following rule D's link — an account that
+had never been proven loses every way in that predates the proof: **the password, every session,
+and every confirmed provider identity**. The identities matter as much as the password. A planted
+account's own session can connect the attacker's provider through rule B, and that would outlive
+a defence that only cleared the password.
+
+The whole condition is `AND email_verified_at IS NULL` in one `UPDATE`; an account that was
+already proven matches nothing and keeps everything. The cost falls on an honest owner who signed
+up with a password, never confirmed, and then uses a provider: they are signed out elsewhere and
+set a password again from `/account`.
+
+### Rule D: the confirmation email
+
+Rule D is the path an attacker can aim at a stranger, because the provider there will say whatever
+address it is told to. Three things hold it:
+
+- **The link only works in the browser that started the sign-in.** Without that, an attacker has a
+  genuine confirmation email sent to a victim, and one click from the victim attaches the
+  attacker's identity to the victim's account. The callback that mints the token sets a cookie
+  beside it (`<session cookie name>_idlink`, holding an HMAC of the token, never the token), and
+  the confirm `POST` refuses a token the cookie doesn't match — before the token is touched, so a
+  refusal spends nothing. The victim's browser never has the cookie; the attacker's never has the
+  token. The confirm page says so instead of offering a button that cannot work.
+- **A live token always belongs to the pending row written with it.** The confirm step finds the
+  pending row from the token's user and the provider named in the form, so without this an
+  attacker could swap their own subject into the row while the owner's link was still good. An
+  account holds at most one pending identity; writing one deletes the others and spends every
+  earlier `identity_link` token. Only the newest link works.
+- **The answer is the same whatever happened.** "Check your email" is shown whether a link was
+  sent, the address was at its limit, or the account already has a different identity from that
+  provider. It carries no address and starts no session, so it cannot be used to ask whether an
+  address has an account.
+
+`/auth/oauth/confirm` otherwise follows the emailed-link rule: a confirm step on `GET`, a
+CSRF-checked `POST`, a single-use token with a 15-minute life. Nothing the form says about the
+identity is read beyond the provider's name.
+
+### The per-address limit, and what it costs
+
+Someone holding a tenant or an identity provider of their own can put any address in the `email`
+claim, which would make the confirmation email a way to send mail to a stranger on demand. So an
+address is sent **at most three confirmation emails per 15 minutes**. The count is over
+`user_tokens` rather than the in-memory IP limiter — it survives a restart and doesn't care where
+the requests came from — and it counts spent tokens as well as live ones, because superseding
+spends them. At the limit nothing is written: no row replaced, no token spent.
+
+**The accepted trade-off is a denial of service against that one path.** An attacker who keeps an
+address at its limit stops the owner's own rule D sign-in from sending anything, and each attempt
+below the limit kills the owner's outstanding link. The owner can still sign in by magic link, by
+password, or with a provider that vouches for the address; an identity that is already confirmed
+is untouched, because rule A never reaches rule D. Blocking one optional path for one address was
+judged better than mailing strangers without bound.
+
+### Connecting and disconnecting
+
+- **Both send a notice to the account's own address** — not the provider's. Connecting is the
+  move a stolen session would make to keep a way back in, and the notice is how the owner hears
+  about it. A failed send does not undo the change.
+- **Disconnect keeps a way in.** In password mode the account needs a password or another
+  confirmed identity from a provider that is still enabled — one whose provider has been switched
+  off signs nobody in, so it doesn't count. The rule is the `DELETE`'s own `WHERE`, behind a `FOR UPDATE` lock on the
+  account's confirmed identities so two simultaneous disconnects of the last two cannot both
+  pass. The hidden button is cosmetic. In magic-link mode the email address is always a way in.
+- **Disconnecting does not sign anyone out.** A session that began with the provider outlives the
+  identity. Core has no "sign out everywhere" control: in password mode changing the password
+  ends the other sessions, and in magic-link mode nothing does short of their expiry.
+
+### What this does not defend against
+
+A provider that is itself compromised, or that vouches for an address it should not, is a way in
+to the matching account — that is what trusting it means, and why Microsoft and generic OIDC are
+only trusted on an explicit claim. Someone who controls a person's mailbox can already take the
+account through the magic link or a password reset; social sign-in neither adds to nor removes
+that.
+
+## 9. Deliberately not implemented (yet)
 
 - **Breached-password checks** — password mode (`AUTH_MODE=password`) enforces
   length only, per NIST SP 800-63B. Screening new passwords against a breach
