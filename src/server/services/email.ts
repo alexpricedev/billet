@@ -270,7 +270,7 @@ export class EmailService {
       {
         title: `${data.providerName} was connected to your ${appName} account`,
         heading: `${data.providerName} was connected`,
-        intro: `${data.providerName} was connected to your account. If this wasn't you, disconnect it from your account page and sign out of other devices.`,
+        intro: `${data.providerName} was connected to your account. If this wasn't you, someone else may be signed in to your account: disconnect it from your account page straight away.`,
         buttonLabel: "Review your account",
         url: data.accountUrl,
         footer: `You're receiving this because the ways to sign in to your ${appName} account changed.`,

@@ -205,8 +205,7 @@ const signInWithPasswordAndRedirect = async (
         result.reason === "no-password"
           ? {
               state: "no-password",
-              error:
-                "This account was created before password sign-in, so it doesn't have one yet.",
+              error: "This account doesn't have a password yet.",
               email,
             }
           : {

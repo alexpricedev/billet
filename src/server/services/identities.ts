@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SQL } from "bun";
+import { inList } from "../utils/sql";
 import { guardPool } from "../utils/sql-guard";
 import { consumeUserToken, createUserToken } from "./auth";
 import type { AuthMode } from "./auth-mode";
@@ -498,14 +499,24 @@ export const listIdentities = async (userId: string): Promise<Identity[]> => {
  * second wait, re-check, and find the other one gone. `ORDER BY id` fixes the
  * lock order so the two can't deadlock.
  *
- * `mode` is an argument rather than a call to authMode() so the rule can be
- * tested without touching the environment; no service reads the mode itself.
+ * Only an identity from a provider this deployment still enables counts as
+ * another way in. One whose provider has been switched off signs nobody in,
+ * and counting it would let the owner disconnect their last working method.
+ *
+ * `mode` and `enabled` are arguments rather than calls to authMode() and
+ * enabledProviders() so the rule can be tested without touching the
+ * environment; no service reads either itself.
  */
 export const disconnectIdentity = async (
   userId: string,
   provider: ProviderKey,
   mode: AuthMode,
+  enabled: readonly ProviderKey[],
 ): Promise<boolean> => {
+  // The named provider rides along so the list is never empty; the `<>` below
+  // drops it again.
+  const usable = inList([provider, ...enabled]);
+
   const removed = await db`
     WITH confirmed AS (
       SELECT id, provider FROM user_identities
@@ -518,7 +529,11 @@ export const disconnectIdentity = async (
     WHERE id IN (SELECT id FROM confirmed WHERE provider = ${provider})
       AND (
         ${mode} = 'magic-link'
-        OR EXISTS (SELECT 1 FROM confirmed WHERE provider <> ${provider})
+        OR EXISTS (
+          SELECT 1 FROM confirmed
+          WHERE provider <> ${provider}
+            AND provider IN ${usable}
+        )
         OR EXISTS (
           SELECT 1 FROM users
           WHERE id = ${userId}

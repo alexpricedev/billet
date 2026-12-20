@@ -204,9 +204,9 @@ describe("Account sign-in methods", () => {
       expect(row(html, "GitHub")).toContain("/auth/oauth/github/disconnect");
     });
 
-    // The service counts every confirmed identity, enabled provider or not, so
-    // the page does too — or it would refuse what the server allows.
-    test("counts an identity whose provider is no longer enabled", () => {
+    // The service counts only identities from enabled providers, so the page
+    // does too — or it would offer what the server refuses.
+    test("doesn't count an identity whose provider is no longer enabled", () => {
       const html = page({
         mode: "password",
         hasPassword: false,
@@ -218,7 +218,7 @@ describe("Account sign-in methods", () => {
         disconnectCsrfTokens: { google: "disconnect-google" },
       });
 
-      expect(html).not.toContain("Set a password before");
+      expect(html).toContain("Set a password before disconnecting Google.");
       expect(html).not.toContain("me@corp.example");
     });
   });
