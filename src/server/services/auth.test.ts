@@ -16,6 +16,7 @@ import {
   createUserToken,
   findOrCreateUser,
   findUserByEmail,
+  IDENTITY_LINK_EXPIRY_MINUTES,
   regenerateSession,
   verifyMagicLink,
 } from "./auth";
@@ -354,6 +355,7 @@ describe("Auth Service with PostgreSQL", () => {
       await createUserToken(user.id, "magic_link");
       await createUserToken(user.id, "password_reset");
       await createUserToken(user.id, "email_verification");
+      await createUserToken(user.id, "identity_link");
 
       const rows = await db`
         SELECT type, expires_at FROM user_tokens WHERE user_id = ${user.id}
@@ -367,6 +369,20 @@ describe("Auth Service with PostgreSQL", () => {
       expect(minutes("password_reset")).toBeGreaterThan(55);
       expect(minutes("password_reset")).toBeLessThan(65);
       expect(minutes("email_verification")).toBeGreaterThan(23 * 60);
+      // It signs in, so it is as short as the magic link.
+      expect(minutes("identity_link")).toBeGreaterThan(14);
+      expect(minutes("identity_link")).toBeLessThan(16);
+      expect(IDENTITY_LINK_EXPIRY_MINUTES).toBe(15);
+    });
+
+    test("will not spend an identity_link token as a magic link, or the reverse", async () => {
+      const user = await findOrCreateUser("linktype@example.com");
+      const linkToken = await createUserToken(user.id, "identity_link");
+      const magicToken = await createUserToken(user.id, "magic_link");
+
+      expect(await consumeUserToken(linkToken, "magic_link")).toBeNull();
+      expect(await consumeUserToken(magicToken, "identity_link")).toBeNull();
+      expect(await consumeUserToken(linkToken, "identity_link")).toBe(user.id);
     });
 
     test("consumes concurrently without double-spending", async () => {

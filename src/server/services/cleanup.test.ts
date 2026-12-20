@@ -10,13 +10,14 @@ mock.module("./database", () => ({
   },
 }));
 
-import { findOrCreateUser } from "./auth";
+import { findOrCreateUser, IDENTITY_LINK_EXPIRY_MINUTES } from "./auth";
 import { runCleanupSweep, startCleanupSweep } from "./cleanup";
 import { db } from "./database";
 import { createInvite } from "./invites";
 import { createOrganizationForUser } from "./organizations";
 
-const HOUR = 60 * 60 * 1000;
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
 
 const insertSession = async (
   idHash: string,
@@ -42,6 +43,26 @@ const insertToken = async (
   await db`
     INSERT INTO user_tokens (user_id, token_hash, type, expires_at)
     VALUES (${userId}, ${tokenHash}, ${"magic_link"}, ${expiresAt.toISOString()})
+  `;
+};
+
+const insertIdentity = async (
+  userId: string,
+  subject: string,
+  createdAt: Date,
+  confirmedAt: Date | null,
+) => {
+  await db`
+    INSERT INTO user_identities
+      (user_id, provider, issuer, subject, confirmed_at, created_at)
+    VALUES (
+      ${userId},
+      ${"oidc"},
+      ${"https://issuer.example.com"},
+      ${subject},
+      ${confirmedAt ? confirmedAt.toISOString() : null},
+      ${createdAt.toISOString()}
+    )
   `;
 };
 
@@ -127,6 +148,64 @@ describe("Cleanup sweep", () => {
     test("leaves the user the session belonged to alone", async () => {
       const user = await findOrCreateUser("keepme@example.com");
       await insertSession("expired-auth", user.id, new Date(Date.now() - HOUR));
+
+      await runCleanupSweep();
+
+      const rows = await db`SELECT id FROM users WHERE id = ${user.id}`;
+      expect(rows.length).toBe(1);
+    });
+  });
+
+  describe("user_identities", () => {
+    test("deletes a pending identity older than the identity_link lifetime", async () => {
+      const user = await findOrCreateUser("stale-pending@example.com");
+      await insertIdentity(
+        user.id,
+        "stale",
+        new Date(Date.now() - (IDENTITY_LINK_EXPIRY_MINUTES + 1) * MINUTE),
+        null,
+      );
+
+      await runCleanupSweep();
+
+      const rows = await db`SELECT subject FROM user_identities`;
+      expect(rows.length).toBe(0);
+    });
+
+    test("keeps a pending identity its token could still confirm", async () => {
+      const user = await findOrCreateUser("fresh-pending@example.com");
+      await insertIdentity(
+        user.id,
+        "fresh",
+        new Date(Date.now() - (IDENTITY_LINK_EXPIRY_MINUTES - 1) * MINUTE),
+        null,
+      );
+
+      await runCleanupSweep();
+
+      const rows = await db`SELECT subject FROM user_identities`;
+      expect(rows.map((row: { subject: string }) => row.subject)).toEqual([
+        "fresh",
+      ]);
+    });
+
+    // A confirmed identity is a way into the account, not a leftover.
+    test("never touches a confirmed identity, however old", async () => {
+      const user = await findOrCreateUser("confirmed@example.com");
+      const longAgo = new Date(Date.now() - 365 * 24 * HOUR);
+      await insertIdentity(user.id, "confirmed", longAgo, longAgo);
+
+      await runCleanupSweep();
+
+      const rows = await db`SELECT subject FROM user_identities`;
+      expect(rows.map((row: { subject: string }) => row.subject)).toEqual([
+        "confirmed",
+      ]);
+    });
+
+    test("leaves the user the pending identity belonged to alone", async () => {
+      const user = await findOrCreateUser("keep-user@example.com");
+      await insertIdentity(user.id, "stale", new Date(Date.now() - HOUR), null);
 
       await runCleanupSweep();
 
