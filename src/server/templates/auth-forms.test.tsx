@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { render } from "preact-render-to-string";
+import type { ProviderChoice } from "../components/provider-buttons";
+import type { AuthMode } from "../services/auth-mode";
+import { providerForms } from "../test-utils/oauth-providers";
 import { ForgotPassword } from "./forgot-password";
 import { Login } from "./login";
 import { ResetPassword } from "./reset-password";
@@ -90,4 +93,120 @@ describe("next after sign-in", () => {
       render(<Signup mode="magic-link" csrfToken={null} next="/cms/sign-in" />),
     ).toContain('href="/login?next=%2Fcms%2Fsign-in"');
   });
+});
+
+// Social sign-in. The buttons belong to /login and /signup in both modes, and
+// a deployment with no provider configured must serve exactly the page it did
+// before the feature existed.
+describe("provider buttons", () => {
+  const providers: ProviderChoice[] = [
+    { key: "google", label: "Google", csrfToken: "nonce.google" },
+    { key: "github", label: "GitHub", csrfToken: "nonce.github" },
+  ];
+
+  const pages = [
+    {
+      name: "Login",
+      action: "/login",
+      page: (mode: AuthMode, props: { providers?: ProviderChoice[] } = {}) =>
+        render(
+          <Login mode={mode} csrfToken="nonce.form" next="/todos" {...props} />,
+        ),
+      sent: (list: ProviderChoice[]) =>
+        render(
+          <Login
+            mode="magic-link"
+            state={{ state: "email-sent" }}
+            providers={list}
+          />,
+        ),
+    },
+    {
+      name: "Signup",
+      action: "/signup",
+      page: (mode: AuthMode, props: { providers?: ProviderChoice[] } = {}) =>
+        render(
+          <Signup
+            mode={mode}
+            csrfToken="nonce.form"
+            next="/todos"
+            {...props}
+          />,
+        ),
+      sent: (list: ProviderChoice[]) =>
+        render(
+          <Signup
+            mode="magic-link"
+            state={{ state: "email-sent" }}
+            providers={list}
+          />,
+        ),
+    },
+  ];
+
+  for (const { name, action, page, sent } of pages) {
+    for (const mode of ["magic-link", "password"] as const) {
+      describe(`${name}, ${mode} mode`, () => {
+        test("is unchanged, byte for byte, with no provider enabled", () => {
+          const html = page(mode);
+
+          expect(page(mode, { providers: [] })).toBe(html);
+          expect(html).not.toContain("provider-button");
+          expect(html).not.toContain("auth-divider");
+          expect(html).not.toContain("/auth/oauth/");
+        });
+
+        test("puts the buttons, then the rule, then the form", () => {
+          const html = page(mode, { providers });
+
+          const buttons = html.indexOf('class="provider-buttons"');
+          const divider = html.indexOf('<p class="auth-divider">or</p>');
+          const form = html.indexOf(`<form method="POST" action="${action}">`);
+
+          expect(buttons).toBeGreaterThan(-1);
+          expect(divider).toBeGreaterThan(buttons);
+          expect(form).toBeGreaterThan(divider);
+        });
+
+        test("each button's form carries its token and the destination", () => {
+          expect(providerForms(page(mode, { providers }))).toEqual([
+            {
+              action: "/auth/oauth/google",
+              fields: {
+                _csrf: "nonce.google",
+                intent: "sign-in",
+                next: "/todos",
+              },
+            },
+            {
+              action: "/auth/oauth/github",
+              fields: {
+                _csrf: "nonce.github",
+                intent: "sign-in",
+                next: "/todos",
+              },
+            },
+          ]);
+        });
+
+        // Adding the buttons must not disturb the form under them.
+        test("leaves the form itself as it was", () => {
+          const formOf = (html: string) =>
+            html.slice(html.indexOf(`<form method="POST" action="${action}">`));
+
+          expect(formOf(page(mode, { providers }))).toBe(formOf(page(mode)));
+        });
+      });
+    }
+
+    // "Check your email" replaces the form; offering another way in beside it
+    // would invite starting a second sign-in while the first is in the inbox.
+    test(`${name} drops the buttons once the link has been sent`, () => {
+      const html = sent(providers);
+
+      expect(html).toContain("Check your email!");
+      expect(html).not.toContain("provider-button");
+      expect(html).not.toContain("auth-divider");
+    });
+  }
 });

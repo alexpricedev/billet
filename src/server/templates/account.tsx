@@ -3,8 +3,15 @@ import { Flash } from "../components/flash";
 import { FormField } from "../components/form-field";
 import { Layout } from "../components/layouts";
 import { PageHeader } from "../components/page-header";
+import {
+  type ProviderChoice,
+  ProviderMark,
+  providerDisconnectPath,
+  providerStartPath,
+} from "../components/provider-buttons";
 import { toneForMessage } from "../components/tone";
 import type { AuthMode } from "../services/auth-mode";
+import type { Identity } from "../services/identities";
 import { MIN_PASSWORD_LENGTH } from "../services/passwords";
 import type { User } from "../services/users";
 import type { FlashMessage } from "../utils/flash";
@@ -37,6 +44,16 @@ export interface AccountProps {
   csrfToken?: string;
   resendCsrfToken?: string;
   passwordCsrfToken?: string;
+  // The enabled social sign-in providers, in button order, each with a token
+  // for its start route. Empty — the default — when none is configured, and
+  // then there is no "Sign-in methods" section at all.
+  providers?: ProviderChoice[];
+  // Every provider identity connected to the account, including one whose
+  // provider this deployment no longer enables: it isn't listed, but it still
+  // counts as a way in, as it does in `disconnectIdentity`.
+  identities?: Pick<Identity, "provider" | "email">[];
+  // A token per connected provider, bound to its disconnect path.
+  disconnectCsrfTokens?: Partial<Record<ProviderChoice["key"], string>>;
 }
 
 const formatDate = (date: Date): string =>
@@ -45,6 +62,101 @@ const formatDate = (date: Date): string =>
     month: "long",
     day: "numeric",
   });
+
+type SignInMethodsProps = Required<
+  Pick<
+    AccountProps,
+    "mode" | "hasPassword" | "providers" | "identities" | "disconnectCsrfTokens"
+  >
+>;
+
+/**
+ * Each enabled provider as connected or not, with the one action that fits.
+ * Nothing at all when no provider is enabled.
+ *
+ * Tier 1 throughout: Connect posts to the provider's start route with
+ * `intent=connect`, Disconnect to its own route, and both come back here with
+ * a flash.
+ */
+const SignInMethods = ({
+  mode,
+  hasPassword,
+  providers,
+  identities,
+  disconnectCsrfTokens,
+}: SignInMethodsProps) => {
+  if (providers.length === 0) return null;
+
+  // Disconnecting must leave a way in. In magic-link mode the email always is
+  // one; in password mode it takes a password or another connected identity.
+  // This only decides what to draw — the rule itself is the WHERE of the
+  // DELETE in `disconnectIdentity`, which a hand-made POST still meets.
+  const lastWayIn =
+    mode === "password" && !hasPassword && identities.length <= 1;
+
+  return (
+    <section className="account-section card">
+      <h2>Sign-in methods</h2>
+      <p className="text-tertiary">
+        Connect a provider to sign in to this account with it.
+      </p>
+
+      <ul className="sign-in-methods">
+        {providers.map(({ key, label, csrfToken: startCsrfToken }) => {
+          const identity = identities.find(
+            (candidate) => candidate.provider === key,
+          );
+
+          return (
+            <li className="sign-in-method" key={key}>
+              <ProviderMark provider={key} />
+              <div className="sign-in-method-body">
+                <span className="sign-in-method-name">{label}</span>
+                <span className="sign-in-method-status">
+                  {!identity
+                    ? "Not connected"
+                    : identity.email
+                      ? `Connected as ${identity.email}`
+                      : "Connected"}
+                </span>
+              </div>
+
+              {!identity ? (
+                <form method="POST" action={providerStartPath(key)}>
+                  <CsrfField token={startCsrfToken} />
+                  <input type="hidden" name="intent" value="connect" />
+                  {/* The rows all say "Connect"; the label says which. */}
+                  <button
+                    type="submit"
+                    className="btn-secondary"
+                    aria-label={`Connect ${label}`}
+                  >
+                    Connect
+                  </button>
+                </form>
+              ) : lastWayIn ? (
+                <p className="sign-in-method-note">
+                  Set a password before disconnecting {label}.
+                </p>
+              ) : (
+                <form method="POST" action={providerDisconnectPath(key)}>
+                  <CsrfField token={disconnectCsrfTokens[key] ?? null} />
+                  <button
+                    type="submit"
+                    className="btn-secondary"
+                    aria-label={`Disconnect ${label}`}
+                  >
+                    Disconnect
+                  </button>
+                </form>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+};
 
 export const Account = ({
   mode,
@@ -56,6 +168,9 @@ export const Account = ({
   csrfToken,
   resendCsrfToken,
   passwordCsrfToken,
+  providers = [],
+  identities = [],
+  disconnectCsrfTokens = {},
 }: AccountProps) => (
   <Layout
     title="Account - Billet"
@@ -175,6 +290,14 @@ export const Account = ({
         </form>
       </section>
     )}
+
+    <SignInMethods
+      mode={mode}
+      hasPassword={hasPassword}
+      providers={providers}
+      identities={identities}
+      disconnectCsrfTokens={disconnectCsrfTokens}
+    />
 
     {team && (
       <section className="account-section card">

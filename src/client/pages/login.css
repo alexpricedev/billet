@@ -69,6 +69,26 @@
   width: 100%;
 }
 
+/* The rule between the provider buttons and the form: a word with a hairline
+   either side. It is a paragraph, so a screen reader says "or" between the two
+   ways in rather than meeting a second form with no explanation. */
+.auth-divider {
+  align-items: center;
+  color: var(--text-muted);
+  display: flex;
+  font-size: 12px;
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+
+  &::before,
+  &::after {
+    background: var(--border);
+    content: "";
+    flex: 1;
+    height: 1px;
+  }
+}
+
 /* Secondary action inside the form itself — "forgot your password?" sits below
    the submit button rather than in the footer, where it would compete with the
    sign-in/sign-up cross-link. */

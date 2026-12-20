@@ -1,0 +1,22 @@
+/* Social sign-in: the "Continue with …" stack on the signed-out auth pages,
+   and the brand mark it shares with the account page's sign-in methods.
+
+   The buttons are .btn-secondary and take its box, hover and focus untouched;
+   all this adds is the stack and the full width. The marks' own colours are in
+   the SVGs (DESIGN.md, "Provider brand marks") — nothing here names one. */
+
+.provider-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.provider-button {
+  width: 100%;
+}
+
+.provider-mark {
+  flex: none;
+  height: 16px;
+  width: 16px;
+}

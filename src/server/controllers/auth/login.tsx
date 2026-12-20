@@ -24,6 +24,7 @@ import { redirect, render } from "../../utils/response";
 import { stateHelpers } from "../../utils/state";
 import { guardAuthForm, readEmail, readPassword } from "./form-guard";
 import { landingAfterAuth } from "./landing";
+import { providerChoices } from "./provider-choices";
 
 const { getFlash, setFlash } = stateHelpers<LoginState>();
 
@@ -64,10 +65,13 @@ export const login = {
     // the page.
     const next = safeNextPath(new URL(req.url).searchParams.get("next"));
 
+    const tokens = csrfTokens(ctx);
+
     return render(
       <Login
         mode={authMode()}
-        csrfToken={await csrfTokens(ctx).for("/login")}
+        csrfToken={await tokens.for("/login")}
+        providers={await providerChoices(tokens.for)}
         state={resolved}
         challenge={challenge}
         message={message.text ? (message as FlashMessage) : undefined}
