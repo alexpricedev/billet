@@ -56,8 +56,17 @@ export type ResolveIdentityResult =
 // the request came from.
 export const MAX_CONFIRMATION_EMAILS = 3;
 
-const normalizeEmail = (email: string | null): string | null =>
-  email?.toLowerCase().trim() || null;
+// `users.email` is VARCHAR(255). A longer address from a provider can't be an
+// account's address, so it is treated as no address at all rather than
+// reaching the INSERT and failing it with a 500.
+const MAX_EMAIL_LENGTH = 255;
+
+const normalizeEmail = (email: string | null): string | null => {
+  const normalized = email?.toLowerCase().trim();
+  return normalized && normalized.length <= MAX_EMAIL_LENGTH
+    ? normalized
+    : null;
+};
 
 /**
  * Rule A: the account a confirmed identity already belongs to.
