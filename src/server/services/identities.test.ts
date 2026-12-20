@@ -459,6 +459,18 @@ describe("Identities service", () => {
       expect(await userCount()).toBe(0);
     });
 
+    test("treats an address too long for users.email as no email", async () => {
+      const long = `${"a".repeat(250)}@example.com`;
+
+      expect(
+        await resolveIdentity(verified({ email: long }), "sign-in"),
+      ).toEqual({ kind: "no-email" });
+      expect(
+        await resolveIdentity(unverified({ email: long }), "sign-in"),
+      ).toEqual({ kind: "no-email" });
+      expect(await userCount()).toBe(0);
+    });
+
     test("parks a pending identity and mints a token, signing nobody in", async () => {
       const result = expectConfirmEmail(
         await resolveIdentity(
