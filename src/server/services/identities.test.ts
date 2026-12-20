@@ -227,6 +227,18 @@ describe("Identities service", () => {
   });
 
   describe("rule B: connect", () => {
+    // A password-mode signup is signed in before its address is proven, and
+    // the address may not be theirs. An identity connected then would outlive
+    // the real owner's reset or verify link, neither of which clears it.
+    test("refuses while the account's address has never been proven", async () => {
+      const userId = await seedUnprovenPasswordUser("victim@example.com");
+
+      expect(await resolveIdentity(verified(), "connect", userId)).toEqual({
+        kind: "unproven-account",
+      });
+      expect(await identityRows()).toHaveLength(0);
+    });
+
     test("attaches to the signed-in user even when the emails don't match", async () => {
       const userId = await seedProvenUser("account@example.com");
 
@@ -339,7 +351,11 @@ describe("Identities service", () => {
         "sign-in",
       );
 
-      expect(result).toEqual({ kind: "signed-in", userId });
+      expect(result).toEqual({
+        kind: "signed-in",
+        userId,
+        linked: { email: expect.any(String) },
+      });
       expect(await userCount()).toBe(1);
     });
 
@@ -350,7 +366,11 @@ describe("Identities service", () => {
 
       const result = await resolveIdentity(verified(), "sign-in");
 
-      expect(result).toEqual({ kind: "signed-in", userId });
+      expect(result).toEqual({
+        kind: "signed-in",
+        userId,
+        linked: { email: expect.any(String) },
+      });
       const after = await userRow(userId);
       expect(after.password_hash).toBe("real-hash");
       expect(after.email_verified_at).toEqual(before.email_verified_at);
@@ -369,7 +389,11 @@ describe("Identities service", () => {
 
       const result = await resolveIdentity(verified(), "sign-in");
 
-      expect(result).toEqual({ kind: "signed-in", userId });
+      expect(result).toEqual({
+        kind: "signed-in",
+        userId,
+        linked: { email: expect.any(String) },
+      });
       const user = await userRow(userId);
       expect(user.email_verified_at).not.toBeNull();
       expect(user.password_hash).toBeNull();
@@ -381,8 +405,9 @@ describe("Identities service", () => {
     });
 
     test("also removes identities connected to the account before it was proven", async () => {
-      // The planted account's session was used to connect the planter's own
-      // GitHub, so that clearing the password alone would not evict them.
+      // Rule B no longer lets an unproven account connect anything, so the
+      // row is written directly: this is the defence behind that refusal, for
+      // an identity that got there some other way.
       const userId = await seedUnprovenPasswordUser("alex@example.com");
       const planted = verified({
         provider: "github",
@@ -390,11 +415,22 @@ describe("Identities service", () => {
         subject: "attacker-id",
         email: "attacker@example.com",
       });
-      await resolveIdentity(planted, "connect", userId);
+      await db`
+        INSERT INTO user_identities
+          (user_id, provider, issuer, subject, email, confirmed_at)
+        VALUES (
+          ${userId}, 'github', 'https://github.com', 'attacker-id',
+          'attacker@example.com', CURRENT_TIMESTAMP
+        )
+      `;
 
       const result = await resolveIdentity(verified(), "sign-in");
 
-      expect(result).toEqual({ kind: "signed-in", userId });
+      expect(result).toEqual({
+        kind: "signed-in",
+        userId,
+        linked: { email: expect.any(String) },
+      });
       const rows = await identityRows();
       expect(rows).toHaveLength(1);
       expect(rows[0].subject).toBe("google-sub-1");
@@ -404,6 +440,28 @@ describe("Identities service", () => {
       const planter = await resolveIdentity(planted, "sign-in");
       if (planter.kind !== "signed-in") throw new Error("expected signed-in");
       expect(planter.userId).not.toBe(userId);
+    });
+
+    test("says nothing new was linked when it creates the account", async () => {
+      expect(await resolveIdentity(verified(), "sign-in")).toEqual({
+        kind: "signed-in",
+        userId: expect.any(String),
+      });
+    });
+
+    test("treats an address that isn't one bare address as no email", async () => {
+      for (const email of [
+        "x <victim@example.com>",
+        "victim@example.com, other@example.com",
+        "two@at@example.com",
+        "no-domain@localhost",
+        "has space@example.com",
+      ]) {
+        expect(await resolveIdentity(verified({ email }), "sign-in")).toEqual({
+          kind: "no-email",
+        });
+      }
+      expect(await userCount()).toBe(0);
     });
 
     test("refuses when the account already has a different identity from the provider", async () => {

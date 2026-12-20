@@ -68,7 +68,11 @@ type SignInMethodsProps = Required<
     AccountProps,
     "mode" | "hasPassword" | "providers" | "identities" | "disconnectCsrfTokens"
   >
->;
+> & {
+  // Connecting needs a proven address — the rule is in `resolveIdentity`, and
+  // hiding the Connect buttons here is cosmetic.
+  addressProven: boolean;
+};
 
 /**
  * Each enabled provider as connected or not, with the one action that fits.
@@ -84,6 +88,7 @@ const SignInMethods = ({
   providers,
   identities,
   disconnectCsrfTokens,
+  addressProven,
 }: SignInMethodsProps) => {
   if (providers.length === 0) return null;
 
@@ -100,7 +105,9 @@ const SignInMethods = ({
     <section className="account-section card">
       <h2>Sign-in methods</h2>
       <p className="text-tertiary">
-        Connect a provider to sign in to this account with it.
+        {addressProven
+          ? "Connect a provider to sign in to this account with it."
+          : "Confirm your email address above to connect a provider."}
       </p>
 
       <ul className="sign-in-methods">
@@ -124,18 +131,20 @@ const SignInMethods = ({
               </div>
 
               {!identity ? (
-                <form method="POST" action={providerStartPath(key)}>
-                  <CsrfField token={startCsrfToken} />
-                  <input type="hidden" name="intent" value="connect" />
-                  {/* The rows all say "Connect"; the label says which. */}
-                  <button
-                    type="submit"
-                    className="btn-secondary"
-                    aria-label={`Connect ${label}`}
-                  >
-                    Connect
-                  </button>
-                </form>
+                addressProven && (
+                  <form method="POST" action={providerStartPath(key)}>
+                    <CsrfField token={startCsrfToken} />
+                    <input type="hidden" name="intent" value="connect" />
+                    {/* The rows all say "Connect"; the label says which. */}
+                    <button
+                      type="submit"
+                      className="btn-secondary"
+                      aria-label={`Connect ${label}`}
+                    >
+                      Connect
+                    </button>
+                  </form>
+                )
               ) : lastWayIn ? (
                 <p className="sign-in-method-note">
                   Set a password before disconnecting {label}.
@@ -299,6 +308,7 @@ export const Account = ({
       providers={providers}
       identities={identities}
       disconnectCsrfTokens={disconnectCsrfTokens}
+      addressProven={user.email_verified_at != null}
     />
 
     {team && (

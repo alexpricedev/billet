@@ -95,6 +95,17 @@ import { account } from "./account";
 import { login } from "./login";
 import { IDENTITY_LINK_COOKIE_NAME, oauth } from "./oauth";
 
+// An account whose address is proven, which connecting needs: rule B refuses
+// an account that never showed it owns its address.
+const provenUser = async (email: string) => {
+  const user = await findOrCreateUser(email);
+  await db`
+    UPDATE users SET email_verified_at = CURRENT_TIMESTAMP
+    WHERE id = ${user.id}
+  `;
+  return user;
+};
+
 const ORIGIN = process.env.APP_URL as string;
 const CONFIRM_PATH = "/auth/oauth/confirm";
 const STATE_COOKIE = "session_id_oauth";
@@ -875,6 +886,26 @@ describe("OAuth Controller", () => {
         expect(await getSessionContextFromDB(before)).toBeNull();
       });
 
+      test("tells an existing account's address when a sign-in links to it", async () => {
+        await provenUser("ada@example.com");
+        const browser = new Browser();
+
+        const { res } = await browser.signInWith("google");
+
+        expect(res.status).toBe(303);
+        expect(mail.sent).toHaveLength(1);
+        expect(mail.sent[0].to.email).toBe("ada@example.com");
+        expect(mail.sent[0].subject).toBe(
+          "Google was connected to your account",
+        );
+      });
+
+      test("sends no notice when a sign-in creates the account", async () => {
+        await new Browser().signInWith("google");
+
+        expect(mail.sent).toHaveLength(0);
+      });
+
       test("replaces a session that was signed in as someone else", async () => {
         const other = await findOrCreateUser("other@example.com");
         const browser = await new Browser().signInAs(other.id);
@@ -1013,9 +1044,26 @@ describe("OAuth Controller", () => {
 
     describe("connecting from /account", () => {
       const signedIn = async (email = "owner@example.com") => {
-        const user = await findOrCreateUser(email);
+        const user = await provenUser(email);
         return { user, browser: await new Browser().signInAs(user.id) };
       };
+
+      test("refuses while the account's address is unproven", async () => {
+        const user = await findOrCreateUser("owner@example.com");
+        const browser = await new Browser().signInAs(user.id);
+
+        const { res } = await browser.signInWith("google", {
+          intent: "connect",
+        });
+
+        expect(res.headers.get("location")).toBe("/account");
+        expect(browser.flash()).toEqual({
+          type: "error",
+          text: "Confirm your email address before connecting Google.",
+        });
+        expect(await identitiesOf(user.id)).toHaveLength(0);
+        expect(mail.sent).toHaveLength(0);
+      });
 
       test("attaches the identity, tells the account's address and returns to /account", async () => {
         const { user, browser } = await signedIn();
@@ -1213,14 +1261,19 @@ describe("OAuth Controller", () => {
           first.res.headers.get("content-type"),
         );
 
-        // No token, so no cookie — and the one from the last real email is
-        // left alone, because that link still works.
+        // No token, but a cookie all the same, or its absence would say no
+        // email went out. It is cut from a throwaway token and binds nothing,
+        // so it also replaces the binding for the last real email: retrying
+        // past the limit costs this browser that link, which is the price of
+        // the answer not depending on the limit.
         expect(
           fourth.setCookies.some((c) =>
             c.startsWith(IDENTITY_LINK_COOKIE_NAME),
           ),
-        ).toBe(false);
-        expect(browser.jar.get(IDENTITY_LINK_COOKIE_NAME)).toBe(bindingBefore);
+        ).toBe(true);
+        expect(browser.jar.get(IDENTITY_LINK_COOKIE_NAME)).not.toBe(
+          bindingBefore,
+        );
       });
 
       test("fails plainly, with no binding, when the email can't be sent", async () => {
@@ -1689,7 +1742,7 @@ describe("OAuth Controller", () => {
     beforeEach(() => enable("google", "github"));
 
     const withIdentity = async (email = "owner@example.com") => {
-      const user = await findOrCreateUser(email);
+      const user = await provenUser(email);
       await resolveIdentity(profileFor("google"), "connect", user.id);
 
       return { user, browser: await new Browser().signInAs(user.id) };
@@ -1802,6 +1855,11 @@ describe("OAuth Controller", () => {
           "correct-horse-battery",
         );
         if (!signedUp.success) throw new Error("seed failed");
+        // Connecting needs a proven address.
+        await db`
+          UPDATE users SET email_verified_at = CURRENT_TIMESTAMP
+          WHERE id = ${signedUp.user.id}
+        `;
         await resolveIdentity(
           profileFor("google"),
           "connect",
