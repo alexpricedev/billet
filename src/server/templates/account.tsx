@@ -3,9 +3,11 @@ import { Flash } from "../components/flash";
 import { FormField } from "../components/form-field";
 import { Layout } from "../components/layouts";
 import { PageHeader } from "../components/page-header";
+import { toneForMessage } from "../components/tone";
 import type { AuthMode } from "../services/auth-mode";
 import { MIN_PASSWORD_LENGTH } from "../services/passwords";
 import type { User } from "../services/users";
+import type { FlashMessage } from "../utils/flash";
 
 export interface AccountState {
   state?:
@@ -29,6 +31,9 @@ export interface AccountProps {
   // nav — neither is /admin — so this is how a member finds it.
   team?: { name: string; canManage: boolean } | null;
   state?: AccountState;
+  // The cross-page "message" flash, not this page's own state: a provider was
+  // connected or disconnected, or an attempt to was turned away.
+  message?: FlashMessage;
   csrfToken?: string;
   resendCsrfToken?: string;
   passwordCsrfToken?: string;
@@ -47,6 +52,7 @@ export const Account = ({
   hasPassword,
   team,
   state,
+  message,
   csrfToken,
   resendCsrfToken,
   passwordCsrfToken,
@@ -61,6 +67,10 @@ export const Account = ({
     noindex
   >
     <PageHeader title="Account" />
+
+    {message && (
+      <Flash tone={toneForMessage(message.type)} title={message.text} />
+    )}
 
     {state?.state === "verified" && (
       <Flash tone="success" title="Your email address is confirmed." />
