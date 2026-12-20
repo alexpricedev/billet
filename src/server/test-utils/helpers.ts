@@ -18,7 +18,7 @@ export const cleanupTestData = async (db: SQL): Promise<void> => {
   await db`
     TRUNCATE TABLE
       organization_invites, organization_members, organizations,
-      user_tokens, sessions, users,
+      user_identities, user_tokens, sessions, users,
       todo
     RESTART IDENTITY CASCADE
   `;
