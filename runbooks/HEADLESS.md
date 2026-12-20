@@ -58,7 +58,7 @@ advance.
 
 | Area | Why it is the reason to fork rather than start over |
 |---|---|
-| `src/server/services/` | auth, sessions, users, organizations, invites, email + providers, passwords, captcha, cleanup, logger, database |
+| `src/server/services/` | auth, sessions, users, organizations, invites, email + providers, passwords, captcha, cleanup, scheduled jobs, logger, database |
 | `src/server/database/` | migrations, the guarded `db` proxy, `utils/sql.ts` helpers |
 | `src/server/test-utils/` | `testDatabase()` pool cap, per-worker DB isolation, the env preload, `run-tests.ts` |
 | `src/server/controllers/api/request-guard.ts` | `readJsonBody`, `readIdParam`, `readPagination`, `readStringField`, `apiReadLimit`, `apiWriteLimit` |

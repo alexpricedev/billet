@@ -297,7 +297,7 @@ export const verifyMagicLink = async (
  * Scoped to auth's own tables on purpose. `organization_invites` expires too,
  * but auth must not import the team surface — `cleanup.ts` composes the two.
  *
- * Called on a timer by `startCleanupSweep`; safe to run concurrently with
+ * Called hourly by the cleanup sweep in `services/jobs.ts`; safe to run concurrently with
  * anything, and safe to run twice.
  */
 export const cleanupExpired = async (): Promise<void> => {
