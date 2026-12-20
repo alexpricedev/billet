@@ -271,7 +271,11 @@ The rules live in `src/server/services/identities.ts` and nowhere else. In plain
   another way.
 - **Connecting from `/account`** attaches the provider to the signed-in account whatever email it
   reports — the person at the keyboard has just proven they hold both. The account's address gets
-  a "Google was connected to your account" email.
+  a "Google was connected to your account" email. It needs a confirmed address: a password-mode
+  account that hasn't followed its "confirm your email" link sees no Connect buttons, and the
+  server refuses one anyway.
+- **A first sign-in that joins an existing account** sends the same notice to that account's
+  address.
 - **Disconnecting** sends the matching notice. In password mode it is refused when it would leave
   the account with no way in — no password and no other provider that is still turned on — and the page says "Set a
   password before disconnecting Google" in place of the button. In magic-link mode it is always
