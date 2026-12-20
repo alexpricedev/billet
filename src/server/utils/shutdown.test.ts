@@ -25,8 +25,8 @@ const trackedDeps = () => {
   return {
     calls,
     deps: {
-      stopSweep: () => {
-        calls.push("stopSweep");
+      stopJobs: () => {
+        calls.push("stopJobs");
       },
       server: {
         stop: async () => {
@@ -46,13 +46,13 @@ const trackedDeps = () => {
 };
 
 describe("registerShutdown", () => {
-  test("drains in order: sweep, server, pool, exit(0)", async () => {
+  test("drains in order: jobs, server, pool, exit(0)", async () => {
     const { calls, deps } = trackedDeps();
     const shutdown = registerShutdown(deps);
 
     await shutdown("SIGTERM");
 
-    expect(calls).toEqual(["stopSweep", "server.stop", "db.close", "exit(0)"]);
+    expect(calls).toEqual(["stopJobs", "server.stop", "db.close", "exit(0)"]);
   });
 
   test("registers handlers for SIGTERM and SIGINT", () => {
@@ -83,7 +83,7 @@ describe("registerShutdown", () => {
     release();
     await Promise.all([first, second]);
 
-    expect(calls).toEqual(["stopSweep", "server.stop", "db.close", "exit(0)"]);
+    expect(calls).toEqual(["stopJobs", "server.stop", "db.close", "exit(0)"]);
   });
 
   // A rejection escaping the signal handler is an unhandled rejection, which
@@ -100,7 +100,7 @@ describe("registerShutdown", () => {
 
     await shutdown("SIGTERM");
 
-    expect(calls).toEqual(["stopSweep", "server.stop", "db.close", "exit(0)"]);
+    expect(calls).toEqual(["stopJobs", "server.stop", "db.close", "exit(0)"]);
   });
 
   test("a failing pool close still exits", async () => {
@@ -113,6 +113,6 @@ describe("registerShutdown", () => {
 
     await shutdown("SIGTERM");
 
-    expect(calls).toEqual(["stopSweep", "server.stop", "db.close", "exit(0)"]);
+    expect(calls).toEqual(["stopJobs", "server.stop", "db.close", "exit(0)"]);
   });
 });
