@@ -302,6 +302,61 @@ describe("Email Service", () => {
     });
   });
 
+  describe("send", () => {
+    test("sends the caller's body from the app's own address", async () => {
+      await emailService.send({
+        to: { email: "admin@example.com" },
+        subject: "3 new feedback items",
+        html: "<p>Three</p>",
+        text: "Three",
+      });
+
+      const message = mockProvider.sentMessages[0];
+      expect(message.to).toEqual({ email: "admin@example.com" });
+      expect(message.from.email).toBe(process.env.FROM_EMAIL as string);
+      expect(message.subject).toBe("3 new feedback items");
+      expect(message.html).toBe("<p>Three</p>");
+      expect(message.text).toBe("Three");
+      expect(message.headers).toBeUndefined();
+    });
+
+    test("keeps a newline in the subject out of the header", async () => {
+      await emailService.send({
+        to: { email: "admin@example.com" },
+        subject: "Hello\r\nBcc: someone@example.com",
+        html: "",
+        text: "",
+      });
+
+      expect(mockProvider.sentMessages[0].subject).toBe(
+        "Hello Bcc: someone@example.com",
+      );
+    });
+
+    test("sets Reply-To and passes headers through", async () => {
+      const original = process.env.REPLY_TO_EMAIL;
+      process.env.REPLY_TO_EMAIL = "support@yourdomain.com";
+
+      await emailService.send({
+        to: { email: "admin@example.com" },
+        subject: "Digest",
+        html: "",
+        text: "",
+        headers: { "X-Entity-Ref-ID": "digest-1" },
+      });
+
+      const message = mockProvider.sentMessages[0];
+      expect(message.replyTo?.email).toBe("support@yourdomain.com");
+      expect(message.headers).toEqual({ "X-Entity-Ref-ID": "digest-1" });
+
+      if (original === undefined) {
+        delete process.env.REPLY_TO_EMAIL;
+      } else {
+        process.env.REPLY_TO_EMAIL = original;
+      }
+    });
+  });
+
   describe("getEmailService singleton", () => {
     test("returns same instance on multiple calls", () => {
       const service1 = getEmailService();
