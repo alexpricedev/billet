@@ -20,3 +20,25 @@ export interface ProviderProfile {
   emailVerified: boolean;
   name: string | null;
 }
+
+/**
+ * One provider, as the controller drives it: where to send the browser, and
+ * who came back. Both methods are async because the OIDC client may have to
+ * fetch the provider's discovery document before it can answer either.
+ *
+ * `state`, `nonce` and the PKCE pair come from `state.ts`. A client that has
+ * no use for one (GitHub has no nonce) ignores it. `exchange` throws
+ * `OAuthError` for every failure and never returns a provider's tokens.
+ */
+export interface OAuthClient {
+  authorizationUrl(
+    state: string,
+    nonce: string,
+    codeChallenge: string,
+  ): Promise<string>;
+  exchange(
+    code: string,
+    codeVerifier: string,
+    nonce: string,
+  ): Promise<ProviderProfile>;
+}
