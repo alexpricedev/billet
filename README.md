@@ -59,11 +59,13 @@ Auth, security, database, testing, linting — these are the rails. They're solv
 ### Authentication
 
 Two complete auth flows, chosen with one environment variable. `AUTH_MODE` defaults to `magic-link`;
-set it to `password` for conventional email-and-password credentials. The two are mutually exclusive —
-offering both at once would mean every account has two ways in, and the weaker one sets the ceiling.
+set it to `password` for conventional email-and-password credentials. The two credential modes are mutually
+exclusive — offering both at once would mean every account has two ways in, and the weaker one sets the
+ceiling. Social sign-in is optional and sits alongside whichever mode you pick.
 
 - **Magic-link login** (default) with HMAC-protected tokens and expiry — no passwords to store, hash, or reset
 - **Password login** with argon2id hashing (via `Bun.password`, no new dependency), a full reset-by-email flow, and change-password on `/account`
+- **Social sign-in** alongside either mode, off until configured — Google, Microsoft, GitHub and one generic OpenID Connect issuer, each switched on by its own environment variables. No auth library: the OAuth/OIDC clients are in the tree. Accounts are matched by a provider-verified email, an unverified one is confirmed by email first, and providers are connected and disconnected on `/account` — see [runbooks/SOCIAL-SIGN-IN.md](runbooks/SOCIAL-SIGN-IN.md)
 - **Email verification** — `users.email_verified_at` records when an address was proven, with a fixed reminder banner until it is. Nothing is gated on it; forks add their own gating
 - **Session management** with 30-day sessions, automatic renewal, and secure cookie handling (HttpOnly, Secure, SameSite)
 - **Guest sessions** that auto-create for unauthenticated visitors — useful for carts, preferences, or any state you want before login

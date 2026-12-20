@@ -2,7 +2,8 @@
 
 Every email the app sends is transactional and goes through Resend. The built-in
 ones are the magic-link login (`AUTH_MODE=magic-link`) and, in password mode, the
-address-confirmation and password-reset messages. Landing in the inbox (not spam) depends
+address-confirmation and password-reset messages. Social sign-in adds three when a
+provider is enabled: a confirmation link and two notices (§5). Landing in the inbox (not spam) depends
 almost entirely on DNS: SPF, DKIM, and DMARC. This runbook is domain-agnostic —
 replace `<your-domain>` with your real sending domain throughout.
 
@@ -76,11 +77,12 @@ the page to explain why.
 
 So every link the app emails renders a confirm step on `GET` and spends its token
 on `POST`: `/auth/callback` (sign-in), `/auth/verify` (address confirmation),
-`/reset-password` and `/invites/accept` (which were always two-step). Scanners
+`/auth/oauth/confirm` (finishing a social sign-in), `/reset-password` and
+`/invites/accept` (which were always two-step). Scanners
 follow links; they don't submit forms. Do not "simplify" any of these back into
 a one-shot `GET`, and give any new emailed link the same shape.
 
-Two rules that are not symmetrical between them:
+Rules that are not symmetrical between them:
 
 - **`/auth/callback` POSTs are CSRF-checked**, because a cross-site auto-submit
   there is login CSRF — dropping a visitor into a session they never asked for.
@@ -90,10 +92,37 @@ Two rules that are not symmetrical between them:
   creates no session, and the token is the only thing presented, so there is
   nothing to forge; keeping it cookie-free is what lets the link work from a
   mail client's own browser. The rate limit is the guard there instead.
+- **`/auth/oauth/confirm` POSTs are CSRF-checked, and also bound to a browser.**
+  This is the link sent when a sign-in provider won't vouch for an email address
+  ([SOCIAL-SIGN-IN.md](SOCIAL-SIGN-IN.md) §7). Following it signs in, so it gets
+  `/auth/callback`'s treatment. It then goes one further: the link only works in
+  the browser that started the sign-in, which holds a cookie matching the token.
+  Opened anywhere else, the `GET` says so and offers no button, and the `POST`
+  refuses without spending the token. That is deliberate and is the opposite of
+  `/auth/verify`'s works-anywhere rule — the person who triggers this email is
+  not necessarily the person who receives it
+  ([SECURITY.md §8](SECURITY.md#8-social-sign-in)). The email's copy tells the
+  recipient to open it in the same browser; keep that sentence if you edit it.
 
-Neither confirm page may be cached — both carry a live token. Every HTML
-response gets `Cache-Control: no-store` from `withSecurityHeaders`, so neither
+The redirect a provider sends the browser back on,
+`/auth/oauth/:provider/callback`, is a `GET` that acts and has no confirm step.
+It is not an emailed link, so this section's rule does not apply to it.
+
+No confirm page may be cached — each carries a live token. Every HTML
+response gets `Cache-Control: no-store` from `withSecurityHeaders`, so no
 controller sets it itself.
+
+### The two social sign-in notices carry no token
+
+Connecting a provider on `/account`, or disconnecting one, sends a notice to the
+account's own address — "Google was connected to your account" and its
+counterpart. They are how an owner hears that the ways in to their account
+changed. The only link in them is to `/account`, which needs a session, so there
+is nothing for a scanner to spend and no confirm step to add. A failed send is
+logged and does not undo the change. A social sign-in confirmation is limited to
+three per address per 15 minutes, and only the newest link works; the notices
+are not limited, because each one follows an action taken from a signed-in
+session.
 
 ## 6. Non-goals
 
