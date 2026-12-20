@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { SQL } from "bun";
 import { computeHMAC, generateSecureToken } from "../utils/crypto";
 import { db } from "./database";
 import { createAuthenticatedSession, deleteSession } from "./sessions";
@@ -142,15 +143,20 @@ export const findOrCreateUser = async (email: string): Promise<User> => {
  *
  * Only the HMAC of the token is stored, so a database dump can't be replayed as
  * a login — the raw value exists only in the email that carries it.
+ *
+ * `sql` is for a caller already inside a transaction (`identities.ts`), so the
+ * token is minted or not along with the rows it belongs to. Everyone else
+ * leaves it off.
  */
 export const createUserToken = async (
   userId: string,
   type: UserTokenType,
+  sql: SQL = db,
 ): Promise<string> => {
   const rawToken = generateSecureToken(32);
   const expiresAt = new Date(Date.now() + TOKEN_TTL_MS[type]);
 
-  await db`
+  await sql`
     INSERT INTO user_tokens (id, user_id, token_hash, type, expires_at)
     VALUES (
       ${randomUUID()},
@@ -171,12 +177,16 @@ export const createUserToken = async (
  * requests with the same token both try to claim the row, and only the one that
  * flips used_at from NULL gets a row back. Type is part of the WHERE clause, so
  * a verification token can never be spent as a password reset.
+ *
+ * `sql` is the same seam as on createUserToken: inside a caller's transaction,
+ * the token is only spent if what it paid for commits.
  */
 export const consumeUserToken = async (
   rawToken: string,
   type: UserTokenType,
+  sql: SQL = db,
 ): Promise<string | null> => {
-  const results = await db`
+  const results = await sql`
     UPDATE user_tokens
     SET used_at = CURRENT_TIMESTAMP
     WHERE type = ${type}
