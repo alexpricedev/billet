@@ -368,7 +368,8 @@ and two ordinary answers.
   identity is found this way and **never by email**; a later change of address at the provider
   changes nothing.
 - **B. Connecting from `/account`** — attach it to the signed-in user, whatever email the provider
-  reports. They have just authenticated at both ends.
+  reports. They have just authenticated at both ends. Refused while the account's own address has
+  never been proven (see "Pre-account takeover").
 - **C. Signing in, and the provider vouches for the email** — attach to the account with that
   address, creating it (verified) if there is none. This is the same proof a followed magic link
   gives.
@@ -385,8 +386,9 @@ Around those:
 - **One identity per provider per account.** A second from the same provider is refused; on a
   sign-in that refusal names a fact about the account, but only to someone the provider has just
   vouched for as the owner of its address.
-- **No email, no account.** A provider that reports no address (or one too long to be an account's)
-  is refused on sign-in. GitHub without a verified primary address lands here rather than in rule
+- **No email, no account.** A provider that reports no address — or one too long to be an
+  account's, or anything but one bare `local@domain` (a display name, a list, whitespace, quotes)
+  — is refused on sign-in. GitHub without a verified primary address lands here rather than in rule
   D, since there is no address GitHub would stand behind to mail.
 
 ### Pre-account takeover
@@ -396,11 +398,18 @@ address — in password mode, anyone who typed it into `/signup`. If that was no
 are waiting: the owner arrives later, clicks "Continue with Google", rule C joins them to the
 existing account, and the attacker still holds a password to it.
 
-So the moment an address is first proven — rule C, or following rule D's link — an account that
-had never been proven loses every way in that predates the proof: **the password, every session,
-and every confirmed provider identity**. The identities matter as much as the password. A planted
-account's own session can connect the attacker's provider through rule B, and that would outlive
-a defence that only cleared the password.
+Two rules answer it:
+
+- **An unproven account cannot connect a provider.** Rule B refuses while `email_verified_at` is
+  null, under a row lock so a proof can't land in between. Without that, the planted account's
+  own session connects the attacker's provider, and the identity outlives every way the owner
+  later proves the address — a password reset, the verify link, a magic link — none of which
+  touch identities. With it, an account holding a confirmed identity always has a proven address,
+  because rules C and D prove it as they attach one.
+- **The moment an address is first proven through a provider** — rule C, or following rule D's
+  link — an account that had never been proven loses every way in that predates the proof: **the
+  password, every session, and every confirmed provider identity**. The identities are cleared as
+  defence in depth behind the rule above.
 
 The whole condition is `AND email_verified_at IS NULL` in one `UPDATE`; an account that was
 already proven matches nothing and keeps everything. The cost falls on an honest owner who signed
@@ -426,8 +435,12 @@ address it is told to. Three things hold it:
   earlier `identity_link` token. Only the newest link works.
 - **The answer is the same whatever happened.** "Check your email" is shown whether a link was
   sent, the address was at its limit, or the account already has a different identity from that
-  provider. It carries no address and starts no session, so it cannot be used to ask whether an
-  address has an account.
+  provider — same body, same status, and the binding cookie is set every time (cut from a
+  throwaway token when no link went out, so it binds nothing). It carries no address and starts
+  no session. One difference remains: when a link is minted the email is sent before the page is
+  answered, so the response is slower by a mail round trip. `/login`'s magic link makes the same
+  trade. The price of the cookie is that retrying past the limit replaces the binding for the
+  last real email, so that link stops working in this browser.
 
 `/auth/oauth/confirm` otherwise follows the emailed-link rule: a confirm step on `GET`, a
 CSRF-checked `POST`, a single-use token with a 15-minute life. Nothing the form says about the
@@ -451,7 +464,9 @@ judged better than mailing strangers without bound.
 
 ### Connecting and disconnecting
 
-- **Both send a notice to the account's own address** — not the provider's. Connecting is the
+- **Both send a notice to the account's own address** — not the provider's. So does a rule C
+  sign-in that joins an account which already existed, in case the provider's vouching was
+  wrong. Connecting is the
   move a stolen session would make to keep a way back in, and the notice is how the owner hears
   about it. A failed send does not undo the change.
 - **Disconnect keeps a way in.** In password mode the account needs a password or another
@@ -470,6 +485,24 @@ to the matching account — that is what trusting it means, and why Microsoft an
 only trusted on an explicit claim. Someone who controls a person's mailbox can already take the
 account through the magic link or a password reset; social sign-in neither adds to nor removes
 that.
+
+Known gaps, each a decision rather than an oversight:
+
+- **A verify link the owner clicks proves an account they didn't create.** In password mode an
+  attacker signs up with the owner's address; the "confirm your email" mail goes to the owner,
+  and `/auth/verify` is deliberately session-free, so the owner's click marks the account proven.
+  The attacker's password survives it — that is true without social sign-in — but a later
+  "Continue with Google" from the owner now joins that account rather than claiming it, and the
+  owner is signed in to an account whose password someone else knows.
+- **Rule D creates the `users` row before the limit check, and nothing removes it.** Someone with
+  a tenant can pre-create password-less rows for addresses they don't own. In password mode the
+  owner then meets "email already exists" on `/signup` and has to set a password through
+  `/forgot-password`. The per-address limit is per row, so sub-addressing (`a+1@`, `a+2@`) gets
+  a fresh quota each time, bounded only by the IP limiter.
+- **An identity whose provider is switched off can't be disconnected,** because its routes 404.
+  It isn't listed, doesn't count as a way in, and signs in again if the provider comes back.
+- **Claiming a planted account clears credentials, not other state.** An organisation membership
+  the planter set up survives the claim.
 
 ## 9. Deliberately not implemented (yet)
 

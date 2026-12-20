@@ -269,9 +269,11 @@ else; the controller only moves the browser, sends mail and issues the session. 
 there that look like detail and aren't: an identity is found by `(issuer, subject)` and **never by
 email** — the email only picks which account a *new* identity is offered to. A pending row
 (`confirmed_at IS NULL`) signs nobody in, so every read of `user_identities` filters on it.
-Proving the address of an account nobody had proven (`email_verified_at IS NULL`) clears its
-password, its sessions **and** its confirmed identities — drop the third and a planted account
-keeps a way in. When the provider doesn't vouch for the email, the emailed `identity_link` token
+Connecting (rule B) is refused while the account's address is unproven, which keeps one
+invariant: an account holding a confirmed identity has a proven address — so the password reset,
+verify and magic-link paths, which never touch identities, don't need to. Proving the address of
+an account nobody had proven through a provider (`email_verified_at IS NULL`) still clears its
+password, its sessions **and** its confirmed identities. When the provider doesn't vouch for the email, the emailed `identity_link` token
 is tied to the one pending row written with it (a new attempt deletes the old row and spends the
 old tokens) and to the browser that started it (the `_idlink` cookie, checked before the token is
 touched). An address is sent at most three of those per token lifetime, counted in `user_tokens`
