@@ -7,6 +7,41 @@ after a merge is documented here under **Breaking changes**.
 Versions follow [semantic versioning](https://semver.org/): a major bump means a fork needs to
 change its own code after merging.
 
+## 7.5.0
+
+Packages can now send email and run on a schedule without a fork hand-editing core. Until now the
+only scheduled work was the cleanup sweep, wired into `main.ts` and the shutdown drain by hand, and
+`EmailService` exposed only the four auth emails with its provider private. A package that needed
+either (billet-feedback's daily digest of new feedback is the first) had to ask every fork to edit
+three core files. `JOBS` in `src/server/services/jobs.ts` is one list of scheduled work, built the
+way `BUNDLES` is for client bundles, and `EmailService.send` sends an email the caller wrote (#179).
+
+**No migration, and no fork has code to change** unless it edited the lines below.
+
+### Breaking changes
+
+- **`startCleanupSweep()` is gone.** `main.ts` calls `startJobs()` instead, and the sweep is the
+  first entry in `JOBS`, on the same hourly schedule and still run at boot. A fork that edited the
+  `startCleanupSweep()` line, or added a timer of its own beside it, gets a merge conflict there:
+  move the timer to an entry in `JOBS`.
+- **`registerShutdown`'s `stopSweep` option is now `stopJobs`.** A fork that edited the
+  `registerShutdown(...)` call in `main.ts` renames the key; TypeScript names the line.
+
+### Added
+
+- **`JOBS` and `startJobs()`** in `src/server/services/jobs.ts`. An entry is
+  `{ name, schedule, timeZone?, atBoot?, run }`. `startJobs()` gives each a `Bun.cron` timer, read in
+  UTC unless the entry names a zone, runs the `atBoot` ones once at start, skips a run while the same
+  job's last one is still going, logs a failed run by the job's name rather than letting the
+  rejection crash the server, and returns one stop handle that the shutdown drain calls first. A bad
+  cron expression throws at boot rather than the job silently never running. Every instance of a
+  multi-instance deploy runs every job, so a job that must happen once (an email) takes its own lock.
+- **`EmailService.send({ to, subject, html, text, headers? })`** sends a caller-written email from
+  the same From and Reply-To as the auth emails, through the same provider. The subject and header
+  values are forced onto one line; the HTML is sent as given, so escaping anything a user typed is
+  the caller's job. The call-to-action emails now go through it too, unchanged in what they send.
+  `runbooks/EMAIL.md` §7.
+
 ## 7.4.0
 
 Worktrees no longer depend on Conductor to keep out of each other's way. `bun run ws create <name>`
