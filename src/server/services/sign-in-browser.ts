@@ -5,13 +5,13 @@ import {
   IDENTITY_LINK_EXPIRY_MINUTES,
   MAGIC_LINK_EXPIRY_MINUTES,
 } from "./auth";
-import { SESSION_COOKIE_NAME } from "./sessions";
+import { getSessionIdFromRequest, SESSION_COOKIE_NAME } from "./sessions";
 
 // Which browser asked for a sign-in link.
 //
 // A link is only worth a session in the browser that requested it. Anywhere
 // else it is worth a code to type back into that browser (services/auth.ts).
-// This cookie is how the two are told apart: a random value the browser keeps,
+// This cookie is how the two are told apart: a secret value the browser keeps,
 // whose HMAC is stored on every token the browser asks for.
 //
 // Named after the session cookie for the reasons the OAuth state cookie is
@@ -19,7 +19,7 @@ import { SESSION_COOKIE_NAME } from "./sessions";
 // in production, which is why the path is "/".
 export const SIGN_IN_BROWSER_COOKIE_NAME = `${SESSION_COOKIE_NAME}_signin`;
 
-// 32 random bytes in base64url. Anything else in the cookie isn't ours.
+// 32 bytes in base64url. Anything else in the cookie isn't ours.
 const COOKIE_VALUE = /^[\w-]{43}$/;
 
 // Keeps the stored hash from equalling any other HMAC of the same value.
@@ -39,6 +39,28 @@ export interface SignInBrowser extends RequestingBrowser {
 const readCookie = (req: BunRequest): string | null => {
   const value = req.cookies.get(SIGN_IN_BROWSER_COOKIE_NAME);
   return value && COOKIE_VALUE.test(value) ? value : null;
+};
+
+// Keeps the cookie from equalling the hash `sessions` stores.
+const VALUE_CONTEXT = "signin-browser-value:";
+
+/**
+ * The value for a browser that has none.
+ *
+ * Cut from its session rather than drawn at random, so two requests sent at
+ * once (a double-clicked button, two tabs) agree on it. Each would otherwise
+ * set its own, the browser would keep one, and the other's link would open here
+ * as if somewhere else had asked for it. The session ID is as secret as this
+ * has to be, and the HMAC keeps the one from giving away the other.
+ */
+const newValue = (req: BunRequest): string => {
+  const sessionId = getSessionIdFromRequest(req);
+
+  return sessionId
+    ? Buffer.from(computeHMAC(VALUE_CONTEXT + sessionId), "hex").toString(
+        "base64url",
+      )
+    : randomBytes(32).toString("base64url");
 };
 
 const hashOf = (value: string): string => computeHMAC(HASH_CONTEXT + value);
@@ -94,7 +116,7 @@ export const describeUserAgent = (userAgent: string | null): string | null => {
  * nothing until `rememberSignInBrowser` sets it.
  */
 export const identifySignInBrowser = (req: BunRequest): SignInBrowser => {
-  const value = readCookie(req) ?? randomBytes(32).toString("base64url");
+  const value = readCookie(req) ?? newValue(req);
 
   return {
     value,

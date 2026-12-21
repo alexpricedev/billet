@@ -68,10 +68,9 @@ export const loginCode = {
   async create(req: BunRequest): Promise<Response> {
     if (!codesInUse()) return render404();
 
-    // The budget /login spends from, but ten rather than five. Asking for the
-    // link has already used one, so five would answer the last of a code's five
-    // tries with a 429. The cap that protects the code is the one on its row.
-    const limited = rateLimit(req, "auth", 10, 60_000);
+    // Not what protects a code: that is the cap on its row. This bounds what
+    // one address can ask of the database, with room for a second code's tries.
+    const limited = rateLimit(req, "sign-in-code", 10, 60_000);
     if (limited) return limited;
 
     // Before the body is read: checkCsrf clones the request to find the field.

@@ -17,4 +17,5 @@ Breaking changes
   `resolveIdentity(profile, intent, browser, currentUserId?)` each take the requesting browser, from
   `services/sign-in-browser.ts`. `verifyMagicLink` can also answer with a code instead of a session.
 - `consumeUserToken` no longer accepts `magic_link` or `identity_link`; use `spendSignInLink`.
+  Nor does `createUserToken`, which also lost its `sql` parameter; use `createSignInLink`.
 - A test that redeems a magic link has to send the cookie the request for it left.

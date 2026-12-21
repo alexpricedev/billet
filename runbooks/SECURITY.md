@@ -517,17 +517,20 @@ a link tapped in a phone's mail app no longer leaves the session there and the l
 
 **How it holds:**
 
-- **The browser is a cookie.** `<session cookie name>_signin` holds 32 random bytes, `HttpOnly`,
-  `SameSite=Lax`, 15 minutes, refreshed on each request for a link and kept if already there. The
-  token's row stores an HMAC of it, never the value.
+- **The browser is a cookie.** `<session cookie name>_signin` holds a 32-byte secret, `HttpOnly`,
+  `SameSite=Lax`, 15 minutes, refreshed on each request for a link and kept if already there. A new
+  one is an HMAC of the visitor's session ID, so a double-clicked button can't leave a link tied to a
+  cookie the browser didn't keep. The token's row stores an HMAC of the value, never the value.
 - **The link is spent either way,** by the same `UPDATE` that says whose browser it was, in one
   transaction with the code it turns into. A crash between the two leaves the link good.
 - **The code is hashed together with the browser it is for,** so typed anywhere else it matches no
   row and costs its owner no tries. It lives exactly as long as the link had left.
 - **Five wrong tries kill it.** The browser's live codes are locked before a guess is compared, so
-  a burst sent at once gets five tries too. The per-IP limit on the route is a second, looser one.
+  a burst sent at once gets five tries too. The per-IP limit on the route is a second, looser one,
+  counted apart from `/login`'s so that running out of tries doesn't block asking for a new link.
 - **The answers don't say what exists.** `/login/code` looks the same whether or not the link has
-  been opened, a wrong code reads the same as having none, and the cookie is set on every "check your
+  been opened, a wrong code reads the same as having none (except the fifth, which says the code is dead,
+  because someone has to be told to start again), and the cookie is set on every "check your
   email", the honeypot's and the over-limit one included.
 - **There is no "sign in here instead".** That button would put back both problems above.
 

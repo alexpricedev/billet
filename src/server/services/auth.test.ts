@@ -14,6 +14,7 @@ import {
   type AuthResult,
   consumeUserToken,
   createMagicLink as createMagicLinkFrom,
+  createSignInLink,
   createUserToken,
   findOrCreateUser,
   findUserByEmail,
@@ -375,10 +376,10 @@ describe("Auth Service with PostgreSQL", () => {
 
     test("gives each type its own lifetime", async () => {
       const user = await findOrCreateUser("ttl@example.com");
-      await createUserToken(user.id, "magic_link");
+      await createSignInLink(user.id, "magic_link", BROWSER);
       await createUserToken(user.id, "password_reset");
       await createUserToken(user.id, "email_verification");
-      await createUserToken(user.id, "identity_link");
+      await createSignInLink(user.id, "identity_link", BROWSER);
 
       const rows = await db`
         SELECT type, expires_at FROM user_tokens WHERE user_id = ${user.id}
@@ -400,18 +401,12 @@ describe("Auth Service with PostgreSQL", () => {
 
     test("will not spend an identity_link token as a magic link, or the reverse", async () => {
       const user = await findOrCreateUser("linktype@example.com");
-      const linkToken = await createUserToken(
+      const linkToken = await createSignInLink(
         user.id,
         "identity_link",
-        db,
         BROWSER,
       );
-      const magicToken = await createUserToken(
-        user.id,
-        "magic_link",
-        db,
-        BROWSER,
-      );
+      const magicToken = await createSignInLink(user.id, "magic_link", BROWSER);
       const spend = (token: string, type: "magic_link" | "identity_link") =>
         spendSignInLink(token, type, BROWSER.hash, db);
 

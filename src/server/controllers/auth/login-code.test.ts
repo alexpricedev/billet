@@ -50,7 +50,8 @@ import {
   identifySignInBrowser,
   SIGN_IN_BROWSER_COOKIE_NAME,
 } from "../../services/sign-in-browser";
-import { staleCsrfToken } from "../../test-utils/auth-form";
+import { authFormPost, staleCsrfToken } from "../../test-utils/auth-form";
+import { login } from "./login";
 import { loginCode } from "./login-code";
 
 const ORIGIN = process.env.APP_URL as string;
@@ -354,6 +355,19 @@ describe("Login Code Controller", () => {
       }
 
       expect((await post({ code: "000000" })).res.status).toBe(429);
+    });
+
+    // The page has just told them to.
+    test("leaves room to ask for a new link after the last try", async () => {
+      const ask = async () => {
+        const formData = new FormData();
+        formData.append("email", "ada@example.com");
+        return login.create(await authFormPost("/login", formData));
+      };
+      await ask();
+      for (let i = 0; i < 5; i++) await post({ code: "000000" });
+
+      expect((await ask()).status).toBe(303);
     });
 
     test("says something went wrong when it did", async () => {

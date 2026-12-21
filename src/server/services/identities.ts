@@ -4,7 +4,7 @@ import { inList } from "../utils/sql";
 import { guardPool } from "../utils/sql-guard";
 import {
   createSignInCode,
-  createUserToken,
+  createSignInLink,
   type SignInCode,
   spendSignInLink,
 } from "./auth";
@@ -355,7 +355,12 @@ const requestConfirmation = async (
       AND used_at IS NULL
   `;
 
-  const rawToken = await createUserToken(userId, "identity_link", sql, browser);
+  const rawToken = await createSignInLink(
+    userId,
+    "identity_link",
+    browser,
+    sql,
+  );
 
   return { kind: "confirm-email-sent", email, rawToken };
 };

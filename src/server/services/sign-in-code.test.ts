@@ -13,7 +13,7 @@ mock.module("./database", () => ({
 import { computeHMAC } from "../utils/crypto";
 import {
   createMagicLink,
-  createUserToken,
+  createSignInLink,
   findOrCreateUser,
   MAX_CODE_ATTEMPTS,
   type SignInCode,
@@ -61,6 +61,19 @@ const openElsewhere = async (
   const result = await verifyMagicLink(rawToken, browserHash);
   if (!("code" in result)) throw new Error("expected a code");
   return result.code;
+};
+
+/** A link as one sent before links were tied to a browser looks. */
+const legacyLink = async (
+  userId: string,
+  type: "magic_link" | "identity_link",
+): Promise<string> => {
+  const rawToken = await createSignInLink(userId, type, LAPTOP);
+  await db`
+    UPDATE user_tokens SET browser_hash = NULL, requested_from = NULL
+    WHERE token_hash = ${computeHMAC(rawToken)}
+  `;
+  return rawToken;
 };
 
 /** A code that isn't the given one. */
@@ -153,7 +166,7 @@ describe("Sign-in codes", () => {
       const user = await findOrCreateUser("ada@example.com");
 
       for (const browserHash of [PHONE.hash, null]) {
-        const rawToken = await createUserToken(user.id, "magic_link");
+        const rawToken = await legacyLink(user.id, "magic_link");
         const result = await verifyMagicLink(rawToken, browserHash);
         expect(result.success).toBe(true);
       }
@@ -281,8 +294,39 @@ describe("Sign-in codes", () => {
       });
     });
 
-    // If each guess were compared before any was counted, a burst would get as
-    // many tries as it had requests.
+    // The cap needs a guess to wait for the ones ahead of it before it is
+    // compared, not only before it is counted. The code changes under the row's
+    // lock here, so a guess that waited matches and one that didn't has missed.
+    test("a guess waits its turn before it is compared", async () => {
+      const { user, code } = await shownCode();
+      const guess = wrong(code);
+
+      let guessing: ReturnType<typeof redeemSignInCode> | undefined;
+      await db.begin(async (tx) => {
+        await tx`
+          UPDATE user_tokens
+          SET token_hash = ${computeHMAC(`login-code:${LAPTOP.hash}:${guess}`)}
+          WHERE type = 'login_code'
+        `;
+        guessing = redeemSignInCode(guess, LAPTOP.hash);
+
+        // Hold the row until the guess is seen queueing for it.
+        let waiting = 0;
+        for (let i = 0; i < 200 && waiting === 0; i++) {
+          await Bun.sleep(10);
+          const rows = await tx`
+            SELECT COUNT(*)::int AS count FROM pg_locks l
+            JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE NOT l.granted AND a.datname = current_database()
+          `;
+          waiting = rows[0].count;
+        }
+        expect(waiting).toBeGreaterThan(0);
+      });
+
+      expect(await guessing).toEqual({ kind: "signed-in", userId: user.id });
+    });
+
     test("a burst of guesses gets no more tries than a queue of them", async () => {
       const { code } = await shownCode();
 
@@ -426,7 +470,7 @@ describe("Sign-in codes", () => {
     test("with no browser recorded is refused everywhere", async () => {
       await request();
       const { user_id } = await identity();
-      const legacy = await createUserToken(user_id, "identity_link");
+      const legacy = await legacyLink(user_id, "identity_link");
 
       expect(
         await confirmIdentity(legacy, "microsoft", LAPTOP.hash),

@@ -48,6 +48,22 @@ describe("sign-in browser cookie", () => {
     expect(header).toContain("Max-Age=900");
   });
 
+  // A double-clicked button sends two requests before either answer sets the
+  // cookie. The browser keeps one, and both links have to belong to it.
+  test("requests sent at once from one session agree on a new value", () => {
+    const from = (sessionId: string) =>
+      identifySignInBrowser(
+        createBunRequest(URL_BASE, {
+          headers: { cookie: `session_id=${sessionId}` },
+        }),
+      ).value;
+
+    expect(from("one")).toBe(from("one"));
+    expect(from("one")).not.toBe(from("two"));
+    // And it is a value the next request will be believed about.
+    expect(signInBrowserHash(requestWith(from("one")))).not.toBeNull();
+  });
+
   test("a value we never issued is replaced, and counts as no cookie", () => {
     for (const forged of ["x", "a".repeat(42), "a".repeat(44), "a.b"]) {
       const req = requestWith(forged);

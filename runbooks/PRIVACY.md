@@ -256,14 +256,14 @@ token in `user_tokens`, because the link only signs in the browser that asked
 
 | Column | What it is |
 |---|---|
-| `browser_hash` | An HMAC of a random value held in a cookie. It identifies nobody and is derived from nothing about the device |
+| `browser_hash` | An HMAC of a secret held in a cookie, itself derived from the session ID. Nothing about the person or the device goes into it |
 | `requested_from` | The browser and system, such as "Chrome on macOS", shown to whoever opens the link elsewhere so they can tell whether it was them. Picked from a fixed list; the User-Agent itself is not stored |
 
 **No IP address and no location**, though either would make that page more convincing: an IP is
 personal data the app otherwise never stores. Both columns leave with the row in the hourly sweep,
 once the 15-minute link has lapsed.
 
-**The cookie** is `<session cookie name>_signin`: random, `HttpOnly`, `SameSite=Lax`, 15 minutes. It
+**The cookie** is `<session cookie name>_signin`: an opaque value, `HttpOnly`, `SameSite=Lax`, 15 minutes. It
 is strictly necessary to a sign-in the visitor asked for, so it needs no consent, but list it with the
 session cookie (§4).
 

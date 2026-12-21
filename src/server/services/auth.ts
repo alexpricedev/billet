@@ -168,24 +168,11 @@ export const findOrCreateUser = async (email: string): Promise<User> => {
   return toUser(newUser[0]);
 };
 
-/**
- * Mint a single-use token for a user and return the raw value.
- *
- * Only the HMAC of the token is stored, so a database dump can't be replayed as
- * a login — the raw value exists only in the email that carries it.
- *
- * `sql` is for a caller already inside a transaction (`identities.ts`), so the
- * token is minted or not along with the rows it belongs to. Everyone else
- * leaves it off.
- *
- * `browser` is who asked, for the two types that sign in (SignInLinkType). The
- * others work anywhere and leave it off.
- */
-export const createUserToken = async (
+const mintToken = async (
   userId: string,
   type: EmailedTokenType,
-  sql: SQL = db,
-  browser?: RequestingBrowser,
+  browser: RequestingBrowser | null,
+  sql: SQL,
 ): Promise<string> => {
   const rawToken = generateSecureToken(32);
   const expiresAt = new Date(Date.now() + TOKEN_TTL_MS[type]);
@@ -206,6 +193,34 @@ export const createUserToken = async (
 
   return rawToken;
 };
+
+/**
+ * Mint a single-use token for a user and return the raw value.
+ *
+ * Only the HMAC of the token is stored, so a database dump can't be replayed as
+ * a login — the raw value exists only in the email that carries it.
+ *
+ * Not for the two that sign in: createSignInLink is this plus the browser that
+ * asked, and the types keep a caller from leaving it out.
+ */
+export const createUserToken = (
+  userId: string,
+  type: Exclude<EmailedTokenType, SignInLinkType>,
+): Promise<string> => mintToken(userId, type, null, db);
+
+/**
+ * Mint a link that signs in the browser that asked for it, and no other.
+ *
+ * `sql` is for a caller already inside a transaction (`identities.ts`), so the
+ * token is minted or not along with the rows it belongs to. Everyone else
+ * leaves it off.
+ */
+export const createSignInLink = (
+  userId: string,
+  type: SignInLinkType,
+  browser: RequestingBrowser,
+  sql: SQL = db,
+): Promise<string> => mintToken(userId, type, browser, sql);
 
 /**
  * Consume a token of a given type, returning the user it belongs to.
@@ -438,7 +453,7 @@ export const createMagicLink = async (
   browser: RequestingBrowser,
 ): Promise<{ user: User; rawToken: string }> => {
   const user = await findOrCreateUser(email);
-  const rawToken = await createUserToken(user.id, "magic_link", db, browser);
+  const rawToken = await createSignInLink(user.id, "magic_link", browser);
 
   return { user, rawToken };
 };

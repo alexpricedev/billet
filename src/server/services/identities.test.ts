@@ -10,7 +10,7 @@ mock.module("./database", () => ({
   },
 }));
 
-import { createUserToken, spendSignInLink } from "./auth";
+import { createSignInLink, spendSignInLink } from "./auth";
 import { db } from "./database";
 import {
   confirmIdentity as confirmIdentityIn,
@@ -817,10 +817,9 @@ describe("Identities service", () => {
     test("will not accept another type of token", async () => {
       await requestConfirmation(unverified());
       const users = await db`SELECT id FROM users`;
-      const magicLink = await createUserToken(
+      const magicLink = await createSignInLink(
         users[0].id,
         "magic_link",
-        db,
         BROWSER,
       );
 
