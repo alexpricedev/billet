@@ -2,10 +2,16 @@ import { randomUUID } from "node:crypto";
 import type { SQL } from "bun";
 import { inList } from "../utils/sql";
 import { guardPool } from "../utils/sql-guard";
-import { consumeUserToken, createUserToken } from "./auth";
+import {
+  createSignInCode,
+  createUserToken,
+  type SignInCode,
+  spendSignInLink,
+} from "./auth";
 import type { AuthMode } from "./auth-mode";
 import { db } from "./database";
 import type { ProviderKey, ProviderProfile } from "./oauth/types";
+import type { RequestingBrowser } from "./sign-in-browser";
 
 // Deciding when a provider's identity may join an account is the whole
 // security question in social sign-in, and it is answered here and nowhere
@@ -273,14 +279,15 @@ const claimUnprovenAccount = async (
  * Three things hold together here, and each is what makes the next one safe:
  *
  * - An account has at most one pending identity. Writing one deletes the rest.
- * - Minting a token spends every earlier identity_link token the account had.
+ * - Minting a token spends every earlier identity_link token the account had,
+ *   and any identity_code one of them turned into.
  * - At the limit nothing is written at all — no row replaced, no token spent.
  *
- * So a live token always belongs to the pending row that was written with it.
- * That matters because confirmIdentity can only find the row by (user,
- * provider): without it, someone who makes a provider claim a stranger's
+ * So a live token or code always belongs to the pending row that was written
+ * with it. That matters because confirming can only find the row by its user
+ * and provider: without it, someone who makes a provider claim a stranger's
  * address could swap their own subject into the pending row and wait for the
- * stranger to follow a link from an email the stranger really did ask for.
+ * stranger to follow a link, or enter a code, the stranger really did ask for.
  *
  * The limit counts unexpired tokens whether or not they are spent, because
  * superseding spends them: counting only unspent ones would never reach three.
@@ -289,6 +296,7 @@ const requestConfirmation = async (
   sql: SQL,
   profile: ProviderProfile,
   email: string,
+  browser: RequestingBrowser,
 ): Promise<ResolveIdentityResult> => {
   const { id: userId } = await findOrCreateUserLocked(sql, email, false);
 
@@ -343,11 +351,11 @@ const requestConfirmation = async (
     UPDATE user_tokens
     SET used_at = CURRENT_TIMESTAMP
     WHERE user_id = ${userId}
-      AND type = 'identity_link'
+      AND type IN ('identity_link', 'identity_code')
       AND used_at IS NULL
   `;
 
-  const rawToken = await createUserToken(userId, "identity_link", sql);
+  const rawToken = await createUserToken(userId, "identity_link", sql, browser);
 
   return { kind: "confirm-email-sent", email, rawToken };
 };
@@ -356,6 +364,7 @@ const requestConfirmation = async (
  * Decide what a provider callback means: rules A to D, in order, in one
  * transaction.
  *
+ * `browser` is the one asking. Only rule D uses it, for the link it mints.
  * `currentUserId` is the signed-in user and is required for `connect`. The
  * controller has already checked it against the state cookie.
  *
@@ -366,6 +375,7 @@ const requestConfirmation = async (
 export const resolveIdentity = async (
   profile: ProviderProfile,
   intent: IdentityIntent,
+  browser: RequestingBrowser,
   currentUserId?: string,
 ): Promise<ResolveIdentityResult> => {
   if (intent === "connect" && !currentUserId) {
@@ -408,7 +418,7 @@ export const resolveIdentity = async (
     if (!email) return { kind: "no-email" };
 
     if (!profile.emailVerified) {
-      return requestConfirmation(sql, profile, email);
+      return requestConfirmation(sql, profile, email, browser);
     }
 
     // Rule C. The provider vouches for the address, which is what a followed
@@ -428,12 +438,67 @@ export const resolveIdentity = async (
 };
 
 /**
- * Spend rule D's emailed token and confirm the identity it was minted for.
- * Returns the user to sign in, or null.
+ * The account's pending identity, locked, or null. There is at most one: see
+ * requestConfirmation.
+ */
+const lockPendingIdentity = async (
+  sql: SQL,
+  userId: string,
+): Promise<{ id: string; provider: ProviderKey } | null> => {
+  const pending = await sql`
+    SELECT id, provider FROM user_identities
+    WHERE user_id = ${userId}
+      AND confirmed_at IS NULL
+    FOR UPDATE
+  `;
+
+  return pending.length > 0
+    ? { id: pending[0].id, provider: pending[0].provider }
+    : null;
+};
+
+/**
+ * Confirm a pending identity whose owner has proven the address, which is also
+ * where an account nobody had proven is claimed — see claimUnprovenAccount.
+ */
+const confirmPending = async (
+  sql: SQL,
+  userId: string,
+  identityId: string,
+): Promise<void> => {
+  // Before the confirm, so the identities it throws out can't include the one
+  // about to be confirmed.
+  await claimUnprovenAccount(sql, userId);
+
+  await sql`
+    UPDATE user_identities
+    SET confirmed_at = CURRENT_TIMESTAMP,
+        last_used_at = CURRENT_TIMESTAMP
+    WHERE id = ${identityId}
+  `;
+};
+
+export type ConfirmIdentityResult =
+  // Sign in as this user. The controller regenerates the session.
+  | { kind: "confirmed"; userId: string }
+  // Opened in another browser: nothing is confirmed until the code is entered
+  // in the one that started the sign-in.
+  | { kind: "code"; code: SignInCode };
+
+/**
+ * Spend rule D's emailed token, and confirm the identity it was minted for if
+ * this is the browser that started the sign-in. Null when there was nothing to
+ * spend or nothing to confirm.
  *
- * The pending row is found from the token's user and the provider the confirm
- * form carried. Nothing the form says about the identity itself is read: the
- * provider only has to agree with the row the token already points at.
+ * The browser matters more here than for a magic link. Someone whose provider
+ * will claim any address they like can have a genuine confirmation email sent to
+ * a stranger, and if the stranger's click confirmed it, the attacker's identity
+ * would be on the stranger's account. So in any other browser the link is worth
+ * only a code, which works in the browser that asked and nowhere else.
+ *
+ * The pending row is found from the token's user. Nothing the form says about
+ * the identity itself is read: the provider only has to agree with the row the
+ * token already points at.
  *
  * The token is spent whenever it was valid, including when there turns out to
  * be nothing to confirm — the wrong provider in the form, or a pending row
@@ -442,43 +507,58 @@ export const resolveIdentity = async (
  * provider again, which mints a fresh one. What the transaction adds is the
  * other direction: if confirming throws, the spend rolls back with it, so a
  * database blip doesn't burn the link.
- *
- * Following the link proves the address, so this is also where an account
- * nobody had proven is claimed — see claimUnprovenAccount.
  */
 export const confirmIdentity = async (
   rawToken: string,
   provider: ProviderKey,
-): Promise<string | null> =>
-  db.begin(async (tx): Promise<string | null> => {
+  browserHash: string | null,
+): Promise<ConfirmIdentityResult | null> =>
+  db.begin(async (tx): Promise<ConfirmIdentityResult | null> => {
     const sql = guardPool(tx);
 
-    const userId = await consumeUserToken(rawToken, "identity_link", sql);
-    if (!userId) return null;
+    const link = await spendSignInLink(
+      rawToken,
+      "identity_link",
+      browserHash,
+      sql,
+    );
+    if (!link) return null;
 
-    const pending = await sql`
-      SELECT id FROM user_identities
-      WHERE user_id = ${userId}
-        AND provider = ${provider}
-        AND confirmed_at IS NULL
-      FOR UPDATE
-    `;
+    const pending = await lockPendingIdentity(sql, link.userId);
+    if (pending?.provider !== provider) return null;
 
-    if (pending.length === 0) return null;
+    if (!link.sameBrowser) {
+      return {
+        kind: "code",
+        code: await createSignInCode(link, "identity_code", sql),
+      };
+    }
 
-    // Before the confirm, so the identities it throws out can't include the
-    // one about to be confirmed.
-    await claimUnprovenAccount(sql, userId);
+    await confirmPending(sql, link.userId, pending.id);
 
-    await sql`
-      UPDATE user_identities
-      SET confirmed_at = CURRENT_TIMESTAMP,
-          last_used_at = CURRENT_TIMESTAMP
-      WHERE id = ${pending[0].id}
-    `;
-
-    return userId;
+    return { kind: "confirmed", userId: link.userId };
   });
+
+/**
+ * The other end of a `code` result: the code has been spent in the browser that
+ * started the sign-in, so confirm what it was minted for. Returns the user to
+ * sign in, or null if the pending identity has gone in the meantime.
+ *
+ * Runs inside redeemSignInCode's transaction (sign-in-code.ts). No provider is
+ * named because none is needed: the account has one pending identity, and a
+ * later attempt that replaced it would have spent the code.
+ */
+export const confirmPendingIdentity = async (
+  userId: string,
+  sql: SQL,
+): Promise<string | null> => {
+  const pending = await lockPendingIdentity(sql, userId);
+  if (!pending) return null;
+
+  await confirmPending(sql, userId, pending.id);
+
+  return userId;
+};
 
 export interface Identity {
   provider: ProviderKey;

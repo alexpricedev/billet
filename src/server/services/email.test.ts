@@ -246,7 +246,9 @@ describe("Email Service", () => {
 
       for (const body of [message.html, message.text]) {
         expect(body).toContain("15 minutes");
-        expect(body).toContain("Open it in the same browser you started in.");
+        expect(body).toContain(
+          "Open it in the same browser you started in, or it will show you a code to enter there.",
+        );
       }
     });
 

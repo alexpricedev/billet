@@ -54,7 +54,7 @@ absolute URLs, `//host`, backslashes (which browsers read as separators) and
 control characters are refused, the value is normalised before it reaches a
 `Location:` header, and the signed-out pages themselves are refused because
 `/login?next=/login` would loop once the visitor is signed in. Sign-in, sign-up,
-the magic-link confirm page, social sign-in (§8) and the signed-in bounce from a
+the magic-link confirm page, the code page (§9), social sign-in (§8) and the signed-in bounce from a
 guest page all use it, so a page that wants to send someone back after sign-in does not need its
 own validation.
 
@@ -421,26 +421,21 @@ set a password again from `/account`.
 Rule D is the path an attacker can aim at a stranger, because the provider there will say whatever
 address it is told to. Three things hold it:
 
-- **The link only works in the browser that started the sign-in.** Without that, an attacker has a
-  genuine confirmation email sent to a victim, and one click from the victim attaches the
-  attacker's identity to the victim's account. The callback that mints the token sets a cookie
-  beside it (`<session cookie name>_idlink`, holding an HMAC of the token, never the token), and
-  the confirm `POST` refuses a token the cookie doesn't match — before the token is touched, so a
-  refusal spends nothing. The victim's browser never has the cookie; the attacker's never has the
-  token. The confirm page says so instead of offering a button that cannot work.
-- **A live token always belongs to the pending row written with it.** The confirm step finds the
-  pending row from the token's user and the provider named in the form, so without this an
-  attacker could swap their own subject into the row while the owner's link was still good. An
-  account holds at most one pending identity; writing one deletes the others and spends every
-  earlier `identity_link` token. Only the newest link works.
+- **The link confirms nothing outside the browser that started the sign-in.** Without that, an
+  attacker has a genuine confirmation email sent to a victim, and one click from the victim attaches
+  the attacker's identity to the victim's account. In any other browser the link turns into a code
+  that works only where the sign-in began: §9, including what is left to a persuasive attacker.
+- **A live token or code always belongs to the pending row written with it.** Confirming finds the
+  pending row from the account, so without this an attacker could swap their own subject into the row
+  while the owner's link was still good. An account holds at most one pending identity; writing one
+  deletes the others and spends every earlier `identity_link` token and the `identity_code` it may
+  have become. Only the newest link works.
 - **The answer is the same whatever happened.** "Check your email" is shown whether a link was
   sent, the address was at its limit, or the account already has a different identity from that
-  provider — same body, same status, and the binding cookie is set every time (cut from a
-  throwaway token when no link went out, so it binds nothing). It carries no address and starts
-  no session. One difference remains: when a link is minted the email is sent before the page is
-  answered, so the response is slower by a mail round trip. `/login`'s magic link makes the same
-  trade. The price of the cookie is that retrying past the limit replaces the binding for the
-  last real email, so that link stops working in this browser.
+  provider — same status, same page with the same code form, and the browser cookie set every time. It
+  carries no address and signs nobody in. One difference remains: when a link is minted the email is
+  sent before the page is answered, so the response is slower by a mail round trip. `/login`'s magic
+  link makes the same trade.
 
 `/auth/oauth/confirm` otherwise follows the emailed-link rule: a confirm step on `GET`, a
 CSRF-checked `POST`, a single-use token with a 15-minute life. Nothing the form says about the
@@ -504,7 +499,57 @@ Known gaps, each a decision rather than an oversight:
 - **Claiming a planted account clears credentials, not other state.** An organisation membership
   the planter set up survives the claim.
 
-## 9. Deliberately not implemented (yet)
+## 9. Sign-in links and the browser that asked
+
+A sign-in link — a magic link, or rule D's confirmation — is worth a session **only in the browser
+that requested it**. In any other it is worth a six-digit code, shown on the page, that finishes the
+sign-in in the first browser at `/login/code`. The code is in
+[`services/sign-in-browser.ts`](../src/server/services/sign-in-browser.ts) (which browser),
+[`services/auth.ts`](../src/server/services/auth.ts) (`spendSignInLink`, `createSignInCode`,
+`spendSignInCode`) and [`services/sign-in-code.ts`](../src/server/services/sign-in-code.ts) (what a
+code finishes).
+
+**What it stops.** Without it a link signs in whichever browser opens it, so anyone can request one
+for *their own* address, send it to someone else, and have that person working in the sender's
+account: login CSRF by email. The confirm page can't warn them, because naming the account would mean
+looking the token up on a `GET`. It is also what makes rule D safe (§8). The everyday case gains too:
+a link tapped in a phone's mail app no longer leaves the session there and the laptop waiting.
+
+**How it holds:**
+
+- **The browser is a cookie.** `<session cookie name>_signin` holds 32 random bytes, `HttpOnly`,
+  `SameSite=Lax`, 15 minutes, refreshed on each request for a link and kept if already there. The
+  token's row stores an HMAC of it, never the value.
+- **The link is spent either way,** by the same `UPDATE` that says whose browser it was, in one
+  transaction with the code it turns into. A crash between the two leaves the link good.
+- **The code is hashed together with the browser it is for,** so typed anywhere else it matches no
+  row and costs its owner no tries. It lives exactly as long as the link had left.
+- **Five wrong tries kill it.** The browser's live codes are locked before a guess is compared, so
+  a burst sent at once gets five tries too. The per-IP limit on the route is a second, looser one.
+- **The answers don't say what exists.** `/login/code` looks the same whether or not the link has
+  been opened, a wrong code reads the same as having none, and the cookie is set on every "check your
+  email", the honeypot's and the over-limit one included.
+- **There is no "sign in here instead".** That button would put back both problems above.
+
+**The trade-off: a code can be talked out of someone.** An attacker types the victim's address into
+`/login`, waits for the victim to open the genuine email on their own device, and persuades them to
+read the code out. The attacker's browser is the one that asked, so the code signs it in. A bare link
+has no such failure, because there is nothing to read out. What stands against it: the code is never
+in the email, only on a page that says what asked ("Chrome on Windows, 2 minutes ago") and never to
+give it to anyone; there are fifteen minutes and one code per link. For rule D the cost of falling for
+it is higher, because the code confirms the attacker's identity on the account, which outlasts the
+session. The owner finds it on `/account` and can disconnect it there.
+
+This was accepted as the lesser risk. A fork that weighs it differently can refuse outright in the
+other browser, by returning no code where `verifyMagicLink` and `confirmIdentity` call
+`createSignInCode`. The person then has to open the link where they asked for it.
+
+**What it doesn't cover.** `/auth/verify` creates no session and `/reset-password` asks for a new
+password, so both work in any browser, on purpose. `/invites/accept` in magic-link mode also signs in
+whichever browser opens it: the invite was sent by someone else, so no browser asked for it. A magic
+link sent before the upgrade has no browser recorded and works anywhere until it expires.
+
+## 10. Deliberately not implemented (yet)
 
 - **Breached-password checks** — password mode (`AUTH_MODE=password`) enforces
   length only, per NIST SP 800-63B. Screening new passwords against a breach

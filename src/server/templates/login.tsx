@@ -8,6 +8,7 @@ import {
   ProviderButtons,
   type ProviderChoice,
 } from "../components/provider-buttons";
+import { SignInCodeForm } from "../components/sign-in-code-form";
 import { toneForMessage } from "../components/tone";
 import type { AuthMode } from "../services/auth-mode";
 import type { CaptchaChallenge } from "../services/captcha";
@@ -32,6 +33,9 @@ export interface LoginProps {
   // for. Null when no session could be made: the form still renders, and the
   // post it produces fails the check, which is the right answer.
   csrfToken?: string | null;
+  // The same for the code form, which posts to /login/code. Only the
+  // "email-sent" state draws it.
+  codeCsrfToken?: string | null;
   state?: LoginState;
   challenge?: CaptchaChallenge | null;
   // The enabled social sign-in providers, in button order. Empty — the default
@@ -51,6 +55,7 @@ export interface LoginProps {
 export const Login = ({
   mode,
   csrfToken,
+  codeCsrfToken,
   state,
   challenge,
   providers = [],
@@ -93,11 +98,14 @@ export const Login = ({
       )}
 
       {state?.state === "email-sent" ? (
-        <Flash
-          tone="success"
-          title="Check your email!"
-          detail="We've sent you a magic link. Click it to sign in instantly."
-        />
+        <>
+          <Flash
+            tone="success"
+            title="Check your email!"
+            detail="We've sent you a magic link. Click it to sign in instantly."
+          />
+          <SignInCodeForm csrfToken={codeCsrfToken} next={next} />
+        </>
       ) : (
         <>
           <ProviderButtons providers={providers} next={next} />

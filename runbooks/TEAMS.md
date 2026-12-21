@@ -73,9 +73,10 @@ It is in no navigation — not the nav bar, and `/admin` isn't either. Two paths
 with the flag off neither exists:
 
 - **Signing in with no membership lands on `/team`** rather than `/`, via `landingAfterAuth` in
-  `src/server/controllers/auth/landing.ts`. All four paths that establish a session go through it:
-  `callback` (magic-link sign-in *and* sign-up), `login.create`, `signup.create`, and the password
-  reset, which completes as a sign-in. It checks `teamsEnabled()` before querying — `/team` 404s
+  `src/server/controllers/auth/landing.ts`. Every path that signs someone in goes through it:
+  `callback` (magic-link sign-in *and* sign-up), `loginCode.create` (the same link, opened in another
+  browser), `oauth`, `login.create`, `signup.create`, and the password reset, which completes as a
+  sign-in. It checks `teamsEnabled()` before querying — `/team` 404s
   with the flag off, so without that guard every fork that never turned teams on would send every
   sign-in to a dead page.
 - **`/account` names your team** and links to `/team` when you can manage it.
@@ -300,8 +301,9 @@ To remove it:
    `utils/env.ts`.
 3. **Untangle the five references outside the team surface.** These are the ones that don't
    announce themselves, because nothing about their filename says "teams":
-   - `controllers/auth/callback.tsx`, `login.tsx`, `signup.tsx` and `password-reset.tsx` each end
-     a successful sign-in with `redirect(await landingAfterAuth(user.id))`. Put `"/"` back.
+   - `controllers/auth/callback.tsx`, `login-code.tsx`, `oauth.tsx`, `login.tsx`, `signup.tsx` and
+     `password-reset.tsx` each end a successful sign-in with `redirect(await landingAfterAuth(…))`.
+     Put `"/"` back.
    - `controllers/auth/account.tsx` renders the Team section — drop the `getMembership` /
      `atLeast` / `teamsEnabled` imports, the `membership` lookup, and the `team` prop.
    - `templates/account.tsx` — drop the `team` prop and the section that renders it.

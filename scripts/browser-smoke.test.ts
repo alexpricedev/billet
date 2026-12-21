@@ -54,6 +54,25 @@ type NavBox = {
   lineHeight: string;
 };
 
+// Bun drives an installed Chrome over CDP off macOS; macOS uses the system
+// WebKit. The Chrome the CI job installs is not the distro package — its
+// sandbox helper isn't root-owned and Ubuntu restricts unprivileged user
+// namespaces — so headless Chrome there exits before the first page ("Chrome
+// process closed the pipe") unless it skips the sandbox, which is fine for a
+// browser that only ever loads this app on localhost. A small /dev/shm makes
+// it exit the same way, hence the second flag. Neither applies to WebKit, so
+// they're set only off macOS; passing argv also forces spawn mode, so CI
+// never connects to a Chrome some other process left running.
+const ON_CHROME = process.platform !== "darwin";
+const webViewBackend = ON_CHROME
+  ? {
+      backend: {
+        type: "chrome" as const,
+        argv: ["--no-sandbox", "--disable-dev-shm-usage"],
+      },
+    }
+  : {};
+
 let server: Subprocess;
 let view: InstanceType<typeof Bun.WebView>;
 
@@ -110,6 +129,68 @@ const clickThrough = (selector: string): Promise<void> =>
 const clickIntoView = async (selector: string): Promise<void> => {
   await view.scrollTo(selector, { block: "center" });
   await view.click(selector);
+};
+
+/**
+ * The path in the last magic link sent to an address. The console email
+ * provider prints the message to the server's stdout; scrape it from there,
+ * like a developer would in local dev.
+ */
+const emailedMagicLink = async (email: string): Promise<string> => {
+  const messageTo = (log: string) => log.slice(log.lastIndexOf(email));
+  const find = (log: string) =>
+    log.includes(email)
+      ? messageTo(log).match(/\/auth\/callback\?token=[^"'\s&]+/)?.[0]
+      : undefined;
+
+  const log = await until(
+    () => Promise.resolve(serverLog),
+    (text) => find(text) !== undefined,
+  );
+  const link = find(log);
+  if (!link) throw new Error("No magic link in the server log");
+  return link;
+};
+
+/**
+ * Run `fn` with a second browser: a phone-sized view that holds none of
+ * `view`'s cookies and leaves none behind.
+ *
+ * Every WebKit view has a jar of its own. Chrome is one process with one jar
+ * for all of them, so there `view`'s cookies are taken out for the duration
+ * and put back after. Nothing may drive `view` while `fn` runs.
+ */
+const inAnotherBrowser = async <T>(
+  fn: (other: InstanceType<typeof Bun.WebView>) => Promise<T>,
+): Promise<T> => {
+  type Cookie = Record<string, unknown>;
+  let held: Cookie[] = [];
+  if (ON_CHROME) {
+    const jar = await view.cdp<{ cookies: Cookie[] }>("Network.getCookies");
+    held = jar.cookies.map(
+      ({ name, value, domain, path, expires, httpOnly, sameSite }) => ({
+        name,
+        value,
+        domain,
+        path,
+        expires,
+        httpOnly,
+        sameSite,
+      }),
+    );
+    await view.cdp("Network.clearBrowserCookies");
+  }
+
+  const other = new Bun.WebView({ width: 390, height: 844, ...webViewBackend });
+  try {
+    return await fn(other);
+  } finally {
+    other.close();
+    if (ON_CHROME) {
+      await view.cdp("Network.clearBrowserCookies");
+      await view.cdp("Network.setCookies", { cookies: held });
+    }
+  }
 };
 
 /**
@@ -201,29 +282,13 @@ beforeAll(async () => {
   );
   if (!ready) throw new Error(`Server did not answer on ${BASE}`);
 
-  // Bun drives an installed Chrome over CDP off macOS; macOS uses the system
-  // WebKit. The Chrome the CI job installs is not the distro package — its
-  // sandbox helper isn't root-owned and Ubuntu restricts unprivileged user
-  // namespaces — so headless Chrome there exits before the first page ("Chrome
-  // process closed the pipe") unless it skips the sandbox, which is fine for a
-  // browser that only ever loads this app on localhost. A small /dev/shm makes
-  // it exit the same way, hence the second flag. Neither applies to WebKit, so
-  // they're set only off macOS; passing argv also forces spawn mode, so CI
-  // never connects to a Chrome some other process left running.
   view = new Bun.WebView({
     width: 1280,
     height: 900,
     console: (type, ...args) => {
       if (type === "error") pageErrors.push(args.map(String).join(" "));
     },
-    ...(process.platform === "darwin"
-      ? {}
-      : {
-          backend: {
-            type: "chrome" as const,
-            argv: ["--no-sandbox", "--disable-dev-shm-usage"],
-          },
-        }),
+    ...webViewBackend,
   });
 });
 
@@ -1281,6 +1346,64 @@ describe("browser smoke", () => {
     expect(solution.length).toBeGreaterThan(0);
   });
 
+  // `view` is the laptop that asks for the link; the email is opened on a phone.
+  test("a magic link opened in another browser shows a code that signs in the first", async () => {
+    const email = `smoke-code-${Date.now()}@example.com`;
+
+    // Continues from the solved captcha above.
+    await view.click("input[name='email']");
+    await view.type(email);
+    await clickThrough("button.login-submit");
+    await until(bodyText, (text) => text.includes("Check your email"));
+
+    const link = await emailedMagicLink(email);
+
+    const code = await inAnotherBrowser(async (phone) => {
+      await phone.navigate(`${BASE}${link}`);
+      await phone.click("form button.login-submit").catch(() => {});
+
+      const shown = await until(
+        () => phone.evaluate<string>("document.body.innerText").catch(() => ""),
+        (text) => text.includes("Your sign-in code"),
+      );
+      expect(shown).toContain("Never give this code to anyone");
+      expect(shown).not.toContain("Logout");
+
+      // Read off a phone and typed by hand, so it has to fit one.
+      const fits = await phone.evaluate<boolean>(
+        "document.documentElement.scrollWidth <= window.innerWidth",
+      );
+      expect(fits).toBe(true);
+
+      return phone.evaluate<string>(
+        `document.querySelector(".sign-in-code").textContent`,
+      );
+    });
+    expect(code).toMatch(/^\d{6}$/);
+
+    // The form under "Check your email", in the tab that never moved.
+    await view.click("input[name='code']");
+    await view.type(code);
+    await clickThrough("form[action='/login/code'] button");
+    const signedIn = await until(bodyText, (text) => text.includes("Logout"));
+    expect(signedIn).toContain("Logout");
+
+    // The journeys below start signed out, with a captcha solved.
+    await clickThrough("form[action='/auth/logout'] button");
+    await until(bodyText, (text) => !text.includes("Logout"));
+    await goto(`${BASE}/login`);
+    await until(
+      () =>
+        view
+          .evaluate<string>(
+            `document.querySelector(".captcha-status")?.textContent ?? ""`,
+          )
+          .catch(() => ""),
+      (text) => text === "Verified.",
+      20_000,
+    );
+  });
+
   test("a magic link signs in end to end, and GET does not redeem it", async () => {
     const email = `smoke-${Date.now()}@example.com`;
 
@@ -1292,14 +1415,7 @@ describe("browser smoke", () => {
 
     await until(bodyText, (text) => text.includes("Check your email"));
 
-    // The console email provider prints the message to the server's stdout;
-    // scrape the emailed URL from there, like a developer would in local dev.
-    const log = await until(
-      () => Promise.resolve(serverLog),
-      (text) => text.includes("/auth/callback?token=") && text.includes(email),
-    );
-    const link = log.match(/\/auth\/callback\?token=[^"'\s&]+/)?.[0];
-    if (!link) throw new Error("No magic link in the server log");
+    const link = await emailedMagicLink(email);
 
     // The flash text is in the document as soon as the redirect paints, which
     // can be before the login page has finished loading. Let it settle, then

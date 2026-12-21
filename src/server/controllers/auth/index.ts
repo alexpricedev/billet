@@ -2,6 +2,7 @@ export { account } from "./account";
 export { callback } from "./callback";
 export { devLogin } from "./dev-login";
 export { login } from "./login";
+export { loginCode } from "./login-code";
 export { logout } from "./logout";
 export { oauth } from "./oauth";
 export { passwordReset } from "./password-reset";

@@ -9,6 +9,7 @@ import {
 } from "bun:test";
 import { clearRateLimitLog } from "../../middleware/rate-limit";
 import { clearUsedChallenges, HONEYPOT_FIELD } from "../../services/captcha";
+import type { SignupState } from "../../templates/signup";
 import { createBunRequest, findSetCookie } from "../../test-utils/bun-request";
 import { testDatabase } from "../../test-utils/database";
 import { cleanupTestData, withIndexingAllowed } from "../../test-utils/helpers";
@@ -25,12 +26,15 @@ import { findOrCreateUser } from "../../services/auth";
 import { verifyCsrfToken } from "../../services/csrf";
 import { db } from "../../services/database";
 import { createGuestSession } from "../../services/sessions";
+import { SIGN_IN_BROWSER_COOKIE_NAME } from "../../services/sign-in-browser";
 import { authFormPost, staleCsrfToken } from "../../test-utils/auth-form";
 import {
   disableProviders,
   enableProviders,
   providerForms,
 } from "../../test-utils/oauth-providers";
+import { computeHMAC } from "../../utils/crypto";
+import { stateHelpers } from "../../utils/state";
 import { signup } from "./signup";
 
 const PASSWORD = "correct-horse-battery";
@@ -379,7 +383,34 @@ describe("Signup Controller", () => {
 
       expect(response.status).toBe(303);
       expect(findSetCookie(request, "flash_state")).toContain("email-sent");
+      expect(findSetCookie(request, SIGN_IN_BROWSER_COOKIE_NAME)).toContain(
+        "Max-Age=900",
+      );
       expect(await db`SELECT id FROM users`).toHaveLength(0);
+    });
+
+    test("ties the link to the browser that asked", async () => {
+      const request = await post({ email: "tied@example.com" });
+
+      await signup.create(request);
+
+      const held = findSetCookie(request, SIGN_IN_BROWSER_COOKIE_NAME)?.match(
+        /=([^;]+)/,
+      )?.[1];
+      const tokens = await db`SELECT browser_hash FROM user_tokens`;
+      expect(tokens[0].browser_hash).toBe(
+        computeHMAC(`signin-browser:${held}`),
+      );
+    });
+
+    test("offers the code form once the link is sent", async () => {
+      const request = get();
+      stateHelpers<SignupState>().setFlash(request, { state: "email-sent" });
+
+      const html = await (await signup.index(request)).text();
+
+      expect(html).toContain('action="/login/code"');
+      expect(html).toMatch(/name="_csrf" value="[^"]+"/);
     });
 
     test("returns 429 once the per-IP rate limit is exceeded", async () => {

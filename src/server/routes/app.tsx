@@ -14,6 +14,7 @@ import {
   callback,
   devLogin,
   login,
+  loginCode,
   logout,
   oauth,
   passwordReset,
@@ -48,6 +49,11 @@ export const appRoutes = {
   "/login": createRouteHandler({
     GET: login.index,
     POST: login.create,
+  }),
+  // Where the code goes when a sign-in link was opened in another browser.
+  "/login/code": createRouteHandler({
+    GET: loginCode.index,
+    POST: loginCode.create,
   }),
   "/signup": createRouteHandler({
     GET: signup.index,

@@ -99,6 +99,11 @@ CSRF protection applies to: POST, PUT, PATCH, DELETE
   is the client's `Host` header, so deriving a link from it would let a forged
   header put an attacker's domain into a real, unspent magic-link or
   password-reset URL
+- **A sign-in link only signs in the browser that asked for it.** Opened in any
+  other, it shows a code to enter in the first one, so sending someone a link to
+  your own account can't sign them in to it. The mechanism, and the phishing
+  risk that comes with a code, are in
+  [`runbooks/SECURITY.md` §9](runbooks/SECURITY.md#9-sign-in-links-and-the-browser-that-asked)
 
 ## Password Storage (`AUTH_MODE=password`)
 
