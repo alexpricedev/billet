@@ -11,7 +11,7 @@ mock.module("./database", () => ({
 }));
 
 import { findOrCreateUser, IDENTITY_LINK_EXPIRY_MINUTES } from "./auth";
-import { runCleanupSweep, startCleanupSweep } from "./cleanup";
+import { runCleanupSweep } from "./cleanup";
 import { db } from "./database";
 import { createInvite } from "./invites";
 import { createOrganizationForUser } from "./organizations";
@@ -324,24 +324,7 @@ describe("Cleanup sweep", () => {
     });
   });
 
-  describe("startCleanupSweep", () => {
-    test("sweeps once immediately and returns a stop handle", async () => {
-      const user = await findOrCreateUser("timer@example.com");
-      await insertToken(user.id, "expired-hash", new Date(Date.now() - HOUR));
-
-      const stop = startCleanupSweep();
-      try {
-        // The first sweep is fired without being awaited, so give its promise a
-        // turn of the loop before asserting.
-        await new Promise((resolve) => setTimeout(resolve, 100));
-
-        const rows = await db`SELECT id FROM user_tokens`;
-        expect(rows.length).toBe(0);
-      } finally {
-        stop();
-      }
-    });
-
+  describe("runCleanupSweep", () => {
     test("is idempotent — a second sweep over swept tables is a no-op", async () => {
       await runCleanupSweep();
       await runCleanupSweep();

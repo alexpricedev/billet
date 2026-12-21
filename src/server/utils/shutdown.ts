@@ -1,8 +1,8 @@
 import { log } from "../services/logger";
 
 type ShutdownDeps = {
-  /** Stop handle from `startCleanupSweep` — cancels the next scheduled sweep. */
-  stopSweep: () => void;
+  /** Stop handle from `startJobs` — cancels every job's next scheduled run. */
+  stopJobs: () => void;
   /** The `Bun.serve` instance; `stop()` resolves once the last connection closes. */
   server: { stop: () => Promise<void> };
   /** The connection pool from `services/database`. */
@@ -20,7 +20,7 @@ type ShutdownDeps = {
  * connections finish the response they're on, and resolves when the last one
  * closes — which is what makes draining worth doing at all.
  *
- * The order is load-bearing: the sweep stops first so no new database work
+ * The order is load-bearing: the jobs stop first so no new database work
  * starts, the server drains while the pool is still open (in-flight requests
  * need it), and the pool closes last. A second signal during the drain is
  * ignored rather than re-entering the sequence — an operator who can't wait
@@ -30,7 +30,7 @@ type ShutdownDeps = {
  * a real signal.
  */
 export const registerShutdown = ({
-  stopSweep,
+  stopJobs,
   server,
   db,
   exit = process.exit,
@@ -41,7 +41,7 @@ export const registerShutdown = ({
    * Run one step of the drain, and never let it take the rest down with it.
    *
    * A rejection escaping a signal handler is an unhandled rejection, which Bun
-   * treats as fatal — the same hazard `services/cleanup.ts` guards its sweep
+   * treats as fatal — the same hazard `services/jobs.ts` guards its jobs
    * against. Here it would kill the process partway through the drain, with
    * the pool still open and `exit` never reached, which is precisely the
    * outcome this function exists to prevent. So each step is best-effort: it
@@ -65,7 +65,7 @@ export const registerShutdown = ({
     // line of noise per restart; a captured log keeps it.
     log.detail("server", `${signal} received, draining`);
 
-    await step("cleanup sweep", stopSweep);
+    await step("scheduled jobs", stopJobs);
     await step("server drain", () => server.stop());
     await step("pool close", () => db.close());
 

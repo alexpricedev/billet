@@ -140,3 +140,13 @@ Deliberately **not** implemented, and why:
   deliverability and makes magic-link URLs look untrustworthy. The same applies
   to password-reset and confirmation links: a rewritten single-use token is a
   token a scanner can burn before the recipient clicks it.
+
+## 7. Emails the app didn't come with
+
+`getEmailService().send({ to, subject, html, text })` sends an email a fork or a
+package wrote, such as a notification digest, through the same provider and From
+address as the auth emails. The subject is forced onto one line; the HTML is sent
+exactly as given, so **escape anything a user typed** with `escapeHtml` from
+`services/email.ts` before putting it in. Keep these to people who expect them:
+a stream of unwanted mail from the root domain costs the reputation the magic
+links depend on (§2).

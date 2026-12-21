@@ -5,8 +5,8 @@ import { adminRoutes } from "./routes/admin";
 import { apiRoutes } from "./routes/api";
 import { appRoutes } from "./routes/app";
 import { initAssets, warnOnMissingDevBundles } from "./services/assets";
-import { startCleanupSweep } from "./services/cleanup";
 import { closeDatabase } from "./services/database";
+import { startJobs } from "./services/jobs";
 import { linksSupported, log, prettyLogs } from "./services/logger";
 import { validateEnv } from "./utils/env";
 import { render500 } from "./utils/errors";
@@ -25,9 +25,9 @@ await seedIfEmpty();
 await initAssets();
 await warnOnMissingDevBundles();
 
-// Not awaited: the first sweep runs alongside the first requests rather than
-// delaying the listen.
-const stopSweep = startCleanupSweep();
+// Not awaited: the boot runs (the cleanup sweep) go alongside the first
+// requests rather than delaying the listen.
+const stopJobs = startJobs();
 
 const server = Bun.serve({
   port: Number(process.env.PORT),
@@ -60,7 +60,7 @@ const server = Bun.serve({
 // requestIP, which only exists on the server instance.
 setIpSource(server);
 
-registerShutdown({ stopSweep, server, db: { close: closeDatabase } });
+registerShutdown({ stopJobs, server, db: { close: closeDatabase } });
 
 // Number(PORT) only when Bun reports no port, which it does for a unix socket.
 const pretty = prettyLogs();

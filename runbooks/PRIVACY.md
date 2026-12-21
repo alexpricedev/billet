@@ -237,9 +237,9 @@ keep it out of logs. Billet's request path already logs no PII — preserve that
 - **Redact secrets and personal data** before logging; separate identifiers from
   behavioural data; set and enforce retention windows on anything you do store.
 - **Expired rows are swept hourly**, not left to accumulate.
-  [`services/cleanup.ts`](../src/server/services/cleanup.ts) starts a timer from
-  `main.ts` that deletes expired `user_tokens` and `sessions`, social sign-in
-  identities that were never confirmed (below), plus — with
+  [`services/cleanup.ts`](../src/server/services/cleanup.ts), run hourly from the
+  `JOBS` list in [`services/jobs.ts`](../src/server/services/jobs.ts), deletes expired `user_tokens` and `sessions`,
+  social sign-in identities that were never confirmed (below), plus — with
   `TEAMS_ENABLED=true` — expired invites that were never accepted. Nothing reads
   an expired row either way (every query filters `expires_at`), so this is
   purely a retention measure: a spent magic-link token keeps a live-looking hash,

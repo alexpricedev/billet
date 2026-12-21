@@ -17,6 +17,19 @@ export interface EmailProvider {
   send(message: EmailMessage): Promise<void>;
 }
 
+/**
+ * An email whose body the caller wrote, for `EmailService.send`. The service
+ * adds the From and Reply-To addresses the auth emails use.
+ */
+export interface CustomEmail {
+  to: EmailAddress;
+  subject: string;
+  /** Escape anything a user typed with `escapeHtml` before it goes in here. */
+  html: string;
+  text: string;
+  headers?: Record<string, string>;
+}
+
 export interface MagicLinkEmailData {
   to: EmailAddress;
   magicLinkUrl: string;
@@ -297,29 +310,58 @@ export class EmailService {
     );
   }
 
-  private async deliver(
-    subject: string,
-    to: EmailAddress,
-    content: ActionEmail,
-  ): Promise<void> {
+  /**
+   * Send an email the caller wrote: a package's notification, or a fork's own.
+   * It goes out from the same address as the auth emails, through the same
+   * provider, so a fork configures email once.
+   *
+   * The subject and any header values are forced onto one line, as every
+   * subject here is, so a value built from user input can't add a header. The HTML
+   * body is sent as given: unlike the call-to-action emails, nothing here knows
+   * which parts of it a user typed, so escaping them is the caller's job.
+   */
+  async send(email: CustomEmail): Promise<void> {
     const replyTo = process.env.REPLY_TO_EMAIL;
 
     const message: EmailMessage = {
-      to,
+      to: email.to,
       from: {
         email: process.env.FROM_EMAIL as string,
         name: process.env.FROM_NAME as string,
       },
       ...(replyTo ? { replyTo: { email: replyTo } } : {}),
+      ...(email.headers
+        ? {
+            headers: Object.fromEntries(
+              Object.entries(email.headers).map(([name, value]) => [
+                name,
+                singleLine(value),
+              ]),
+            ),
+          }
+        : {}),
+      subject: singleLine(email.subject),
+      html: email.html,
+      text: email.text,
+    };
+
+    await this.provider.send(message);
+  }
+
+  private async deliver(
+    subject: string,
+    to: EmailAddress,
+    content: ActionEmail,
+  ): Promise<void> {
+    await this.send({
+      to,
       // Unique per send so Gmail doesn't collapse consecutive links into one
       // thread — the recipient always sees the newest one.
       headers: { "X-Entity-Ref-ID": crypto.randomUUID() },
       subject,
       html: renderActionHtml(content),
       text: renderActionText(content),
-    };
-
-    await this.provider.send(message);
+    });
   }
 }
 
