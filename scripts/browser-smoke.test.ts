@@ -25,7 +25,15 @@ import type { Subprocess } from "bun";
 // exercises boot (migrations, seed, asset warnings) and — on teardown — the
 // SIGTERM drain.
 
-const PORT = 3987;
+// A free port, not a fixed one: two forks' smoke tests on one machine would
+// otherwise share it, and one test would drive the other's server.
+const PORT = (() => {
+  const probe = Bun.serve({ port: 0, fetch: () => new Response() });
+  const { port } = probe;
+  probe.stop(true);
+  if (port === undefined) throw new Error("No free port");
+  return port;
+})();
 const BASE = `http://localhost:${PORT}`;
 const SCREENSHOT_DIR = "/tmp/billet-browser-smoke";
 
@@ -136,19 +144,52 @@ const contrastRatio = (a: string, b: string): number => {
 };
 
 /**
- * Navigate, retrying once on net::ERR_ABORTED. The login redirect paints its
- * flash before the page finishes loading, and a navigate() issued in that
- * window is cancelled rather than failed — Chrome reports net::ERR_ABORTED,
- * WebKit waits it out. The navigation was cancelled, not rejected, so the retry
- * either lands on the page or fails for a real reason.
+ * Name the step a browser call belongs to. The driver's own errors ("Inspected
+ * target navigated or closed") carry no stack into this file, so without a name
+ * a failure in CI doesn't say which call it came from.
+ */
+const step = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+  try {
+    return await run();
+  } catch (error) {
+    throw new Error(`${name}: ${error}`);
+  }
+};
+
+/**
+ * Navigate, then wait until the new page has arrived and finished loading. A
+ * navigate() issued while another navigation is in flight is cancelled rather
+ * than failed, and Chrome reports it as net::ERR_ABORTED or "Inspected target
+ * navigated or closed", so those two are retried, up to three tries.
+ *
+ * The old document is marked first, because readyState alone can't tell the
+ * pages apart: the one being left is "complete" too, and the URL may be the
+ * same. The page has arrived when the mark is gone.
  */
 const goto = async (url: string): Promise<void> => {
-  try {
-    await view.navigate(url);
-  } catch (error) {
-    if (!String(error).includes("ERR_ABORTED")) throw error;
-    await view.navigate(url);
+  const { pathname } = new URL(url);
+  for (let attempt = 1; ; attempt++) {
+    await view.evaluate("void (window.__leaving = true)").catch(() => {});
+    try {
+      await view.navigate(url);
+      break;
+    } catch (error) {
+      const cancelled = /ERR_ABORTED|navigated or closed/.test(String(error));
+      if (!cancelled || attempt === 3) {
+        throw new Error(`goto ${pathname}, try ${attempt}: ${error}`);
+      }
+    }
   }
+  const arrived = await until(
+    () =>
+      view
+        .evaluate<boolean>(
+          `!window.__leaving && document.readyState === "complete"`,
+        )
+        .catch(() => false),
+    Boolean,
+  );
+  if (!arrived) throw new Error(`goto ${pathname}: the page never loaded`);
 };
 
 beforeAll(async () => {
@@ -271,7 +312,9 @@ describe("browser smoke", () => {
   });
 
   test("an input, a select, a button and a ghost link in one row line up", async () => {
-    await view.navigate(`${BASE}/forms`);
+    // goto() waits for the load, and so for the stylesheet. Measured before it
+    // applies, every control has its user-agent box.
+    await goto(`${BASE}/forms`);
 
     // Built in the page rather than found on one, so the assertion is about
     // the base styles every fork starts from, not about whichever page happens
@@ -1199,8 +1242,10 @@ describe("browser smoke", () => {
 
     // Continues from the solved captcha above — a real login submit carries
     // the proof of work with it.
-    await view.click("input[name='email']");
-    await view.type(email);
+    await step("focus the email field", () =>
+      view.click("input[name='email']"),
+    );
+    await step("type the email", () => view.type(email));
     await clickThrough("button.login-submit");
 
     await until(bodyText, (text) => text.includes("Check your email"));
@@ -1231,8 +1276,14 @@ describe("browser smoke", () => {
     // confirm click inert after a reload().
     await goto(`${BASE}${link}`);
     await goto(`${BASE}${link}`);
-    const confirm = await view.evaluate<boolean>(
-      `!!document.querySelector("form button.login-submit")`,
+    const confirm = await until(
+      () =>
+        view
+          .evaluate<boolean>(
+            `!!document.querySelector("form button.login-submit")`,
+          )
+          .catch(() => false),
+      Boolean,
     );
     expect(confirm).toBe(true);
 
@@ -1282,7 +1333,9 @@ describe("browser smoke", () => {
 
     // Desktop: the header's own treatment, applied to both. A row, so they
     // share a baseline as well as a box.
-    await view.navigate(`${BASE}/`);
+    // goto() waits for the load, and so for the stylesheet. Measured before it
+    // applies, the button has its user-agent box and the link doesn't.
+    await goto(`${BASE}/`);
     const desktop = await readNav();
     expect(desktop.anchor).toEqual(desktop.button);
 
