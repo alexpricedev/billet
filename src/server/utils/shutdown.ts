@@ -15,8 +15,8 @@ type ShutdownDeps = {
  * Register SIGTERM/SIGINT handlers that drain the server before exiting.
  *
  * Without this, every deploy severs in-flight requests: the platform sends
- * SIGTERM and Bun's default disposition kills the process mid-response. On Bun
- * 1.4 `server.stop()` closes idle keep-alives immediately, lets busy
+ * SIGTERM and Bun's default disposition kills the process mid-response. Since
+ * Bun 1.4 `server.stop()` closes idle keep-alives immediately, lets busy
  * connections finish the response they're on, and resolves when the last one
  * closes — which is what makes draining worth doing at all.
  *

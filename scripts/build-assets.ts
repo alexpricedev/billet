@@ -17,6 +17,9 @@
  * in node_modules lands under the name the list gives it and two `index.ts` entries can't
  * write the same file. Nothing is shared between bundles, so separate builds produce the
  * same bytes the old single multi-entry command did.
+ *
+ * CSS is compiled for Bun's default browsers, which 1.5 moved to Chrome and Edge 111,
+ * Firefox 114 and Safari 16.4. A fork that supports older ones adds `--css-target` below.
  */
 import { parseArgs } from "node:util";
 import {

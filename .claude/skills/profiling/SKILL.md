@@ -5,7 +5,7 @@ description: How to profile CPU, heap, and bundle size in this repo with Bun's m
 
 # Profiling
 
-Bun 1.4 can emit profiles as Markdown instead of the binary formats that need
+Bun can emit profiles as Markdown instead of the binary formats that need
 Chrome DevTools — which means you can read them directly. Always measure before
 rewriting for performance; this repo has already banked one decision that way
 (sync compression stays: 18–95µs per response at realistic page sizes, three
