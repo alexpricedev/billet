@@ -163,6 +163,38 @@ Two more one-liners with no workflow behind them, by design:
   same package that could collapse into one. Advisory, not gating — duplicate
   versions are a size and consistency smell, not a failure.
 
+## 1c. One Bun version, in CI and in production
+
+`.bun-version` decides the Bun that CI tests, and the weekly workflow raises it.
+Production has to follow the same file. A second copy of the number goes stale
+silently: CI passes on the new version while the server runs the old one.
+
+Billet ships no Dockerfile. If you add one, take the version as a build argument
+and stop the build when it's the wrong one:
+
+```dockerfile
+ARG BUN_VERSION
+FROM oven/bun:${BUN_VERSION} AS build
+WORKDIR /app
+COPY . .
+RUN [ "$(bun --version)" = "$(cat .bun-version)" ] || { echo "Image has Bun $(bun --version), .bun-version says $(cat .bun-version)" >&2; exit 1; }
+```
+
+Then pass the file's contents in wherever the image is built:
+
+- **By hand or in a script:** `docker build --build-arg BUN_VERSION="$(cat .bun-version)" .`
+- **Kamal:** `config/deploy.yml` is an ERB template, so it can read the file:
+
+  ```yaml
+  builder:
+    args:
+      BUN_VERSION: <%= File.read(".bun-version").strip %>
+  ```
+
+Keep `.bun-version` out of `.dockerignore`, or the check has nothing to read. A
+host that installs Bun itself has its own setting for the version: check that it
+reads `.bun-version`, and set it by hand if it doesn't.
+
 ## 2. Require the checks before merge
 
 By default GitHub treats check results as **advisory** — informational, not
