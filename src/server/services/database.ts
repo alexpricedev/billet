@@ -40,10 +40,10 @@ const pool = new SQL(process.env.DATABASE_URL, {
  * guarding it here covers every query without a call site changing.
  *
  * Guarded rather than bare because the check is cheap next to a round trip and
- * it turns two silent data-corrupting bindings into a throw at the call site,
- * in production as much as in tests: a 500 is recoverable and a column full of
- * "[object Object]" is not. `utils/sql-guard.ts` has the two bindings and why
- * neither raises an error of its own.
+ * it turns a silent data-corrupting binding into a throw at the call site, in
+ * production as much as in tests: a 500 is recoverable and a column full of
+ * comma-joined arrays is not. `utils/sql-guard.ts` has the binding and why it
+ * raises no error of its own.
  */
 export const db: SQL = guardPool(pool);
 

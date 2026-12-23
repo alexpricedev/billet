@@ -19,18 +19,90 @@ describe("the pool guard", () => {
     );
   });
 
-  test("rejects a plain object bound as a parameter", async () => {
+  test("rejects an array compared with a single value", async () => {
+    // Unguarded this matches the row holding the string "a,b".
     await expectQueryToReject(
-      () => testDb`SELECT ${{ a: 1 }}::text AS v`,
-      /\[object Object\]/,
+      () =>
+        testDb`SELECT x FROM (VALUES ('a'), ('a,b')) v(x) WHERE x = ${["a", "b"]}`,
+      /Unsafe SQL parameter/,
     );
   });
 
   test("names the parameter's position", async () => {
     await expectQueryToReject(
-      () => testDb`SELECT ${"fine"}::text, ${{ a: 1 }}::text`,
+      () => testDb`SELECT ${"fine"}::text, ${["a"]}::text`,
       /parameter \$2/,
     );
+  });
+
+  test("passes an array inside ANY() and ALL()", async () => {
+    const rows = await testDb`
+      SELECT x FROM generate_series(1, 5) x
+      WHERE x = ANY(${[1, 2, 3]}) AND x <> ALL( ${[2]} )
+    `;
+    expect(rows.map((row: { x: number }) => row.x)).toEqual([1, 3]);
+  });
+
+  test("an empty array matches nothing in ANY() and everything in ALL()", async () => {
+    expect(await testDb`SELECT 1 WHERE 1 = ANY(${[]})`).toHaveLength(0);
+    expect(await testDb`SELECT 1 WHERE 1 <> ALL(${[]})`).toHaveLength(1);
+  });
+
+  test("passes an array with an array cast", async () => {
+    const values = ['a"b', "c,d", "{e}", "back\\slash", "", "NULL"];
+    const [row] = await testDb`
+      SELECT ${values}::text[] AS a, ${["b"]}::varchar(20)[] AS b,
+             ${["c"]}::character varying[] AS c, ${[]}::text[] AS none
+    `;
+    expect(row).toEqual({ a: values, b: ["b"], c: ["c"], none: [] });
+  });
+
+  test("a scalar cast followed by a later array cast is still rejected", async () => {
+    await expectQueryToReject(
+      () => testDb`SELECT ${["a"]}::text, ${["b"]}::text[]`,
+      /parameter \$1/,
+    );
+  });
+
+  test("passes a plain object, which Bun writes as JSON", async () => {
+    const [row] =
+      await testDb`SELECT ${{ a: 1 }}::jsonb AS v, ${{ a: 1 }}::text AS s`;
+    expect(row).toEqual({ v: { a: 1 }, s: '{"a":1}' });
+  });
+
+  test("covers transactions and savepoints", async () => {
+    await expectQueryToReject(
+      () => testDb.begin((tx) => tx`SELECT ${["a"]}::text`),
+      /Unsafe SQL parameter/,
+    );
+    await expectQueryToReject(
+      () =>
+        testDb.begin("read only", (tx) =>
+          tx.savepoint((sp) => sp`SELECT ${["a"]}::text`),
+        ),
+      /Unsafe SQL parameter/,
+    );
+  });
+
+  test("a transaction still commits and returns its value", async () => {
+    const value = await testDb.begin(async (tx) => {
+      const [row] = await tx`SELECT ${7}::int AS n`;
+      return row.n;
+    });
+    expect(value).toBe(7);
+  });
+
+  test("covers a reserved connection", async () => {
+    const reserved = await testDb.reserve();
+    try {
+      await expectQueryToReject(
+        () => reserved`SELECT ${["a"]}::text`,
+        /Unsafe SQL parameter/,
+      );
+      expect(await reserved`SELECT 1 AS n`).toHaveLength(1);
+    } finally {
+      await reserved.release();
+    }
   });
 
   test("passes the values Bun encodes correctly", async () => {
@@ -65,6 +137,16 @@ describe("jsonbValue", () => {
     expect(row.v).toEqual({ a: 1, nested: { b: [2, 3] } });
   });
 
+  test("round-trips an array, which the guard rejects undeclared", async () => {
+    const [row] = await testDb`SELECT ${jsonbValue([1, { a: 2 }])}::jsonb AS v`;
+    expect(row.v).toEqual([1, { a: 2 }]);
+
+    await expectQueryToReject(
+      () => testDb`SELECT ${[1, { a: 2 }]}::jsonb AS v`,
+      /jsonbValue/,
+    );
+  });
+
   test("a stringified object stores a jsonb scalar instead", async () => {
     // The hazard the signature exists to prevent: legal SQL, no error, and the
     // column holds one long string that matches no query.
@@ -86,11 +168,9 @@ describe("jsonbValue", () => {
     expect(jsonbValue(null)).toBeNull();
   });
 
-  test("declaring one object does not clear another", async () => {
-    jsonbValue({ declared: true });
-    await expectQueryToReject(
-      () => testDb`SELECT ${{ declared: false }}::jsonb`,
-    );
+  test("declaring one array does not clear another", async () => {
+    jsonbValue([1]);
+    await expectQueryToReject(() => testDb`SELECT ${[1]}::jsonb`);
   });
 });
 
@@ -102,7 +182,7 @@ describe("inList", () => {
     expect(rows.map((row: { x: string }) => row.x).sort()).toEqual(["b", "c"]);
   });
 
-  test("throws on an empty set rather than rendering IN ()", () => {
+  test("throws on an empty set, which would match nothing under NOT IN", () => {
     expect(() => inList([])).toThrow(/Short-circuit the query instead/);
   });
 });

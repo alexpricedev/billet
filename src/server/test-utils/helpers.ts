@@ -51,12 +51,9 @@ export const randomEmail = (domain = "example.com"): string => {
 /**
  * Assert that a query fails — a constraint, a CHECK, a permission.
  *
- * `expect(db`…`).rejects` does not work here and does not fail either: a
- * Bun.SQL tagged template is a lazy thenable rather than a Promise, so
- * `.rejects` never settles and the file times out with no failing assertion to
- * point at. Awaiting it inside a real async function is what gives Bun a
- * promise to reject, and doing that in one place keeps the shape out of every
- * test that needs it.
+ * Awaits the query inside a real async function, so it covers a query, a
+ * transaction and a guard that throws before the query exists alike. Plain
+ * `expect(db`…`).rejects` works for the first two.
  *
  * @param run - Runs the query. Return it or await it; either works.
  * @param expected - Optional message or pattern the error must match.

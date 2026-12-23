@@ -220,13 +220,13 @@ ten-connection app pool. An explicit `TEST_WORKERS` is used as given but still r
 ### The pool is guarded, and it is the only tag
 
 `db` from `src/server/services/database.ts` is the single tag every query in the codebase uses, and
-it is a guarded `Proxy` over the pool — an array or an undeclared plain object bound as a parameter
-throws at the call site, in production as much as in tests. It has to be a throw: an array arrives
-as `"a,b"` and an object as `"[object Object]"`, both legal SQL with no error at any layer. Write
-`inList`, `textArrayLiteral` or `jsonbValue` from `src/server/utils/sql.ts` instead, and
-`expectQueryToReject` from `test-utils/helpers.ts` when asserting a query fails — `.rejects` on a
-tagged template hangs rather than failing. `src/server/database/driver-safety.test.ts` fails the
-suite on the ones the guard can't see. Detail and reasoning: `.claude/rules/database.md`.
+it is a guarded `Proxy` over the pool — an array bound where the SQL doesn't say array throws at the
+call site, in production as much as in tests, transactions included. It has to be a throw: where
+Postgres expects text an array arrives as `"a,b"`, legal SQL with no error at any layer. Write
+`= ANY(${ids})`, `${tags}::text[]`, or `inList` and `jsonbValue` from `src/server/utils/sql.ts`.
+Never `JSON.stringify` a value for `jsonb`; the guard can't see that one, so
+`src/server/database/driver-safety.test.ts` fails the suite on it. Detail and reasoning:
+`.claude/rules/database.md`.
 
 ### One preload sets the test environment
 

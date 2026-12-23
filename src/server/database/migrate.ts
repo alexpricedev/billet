@@ -3,7 +3,6 @@ import { join } from "node:path";
 import type { SQL } from "bun";
 import { db } from "../services/database";
 import { log } from "../services/logger";
-import { guardPool } from "../utils/sql-guard";
 
 export type Migration = {
   id: string;
@@ -117,9 +116,8 @@ export const runMigration = async (filename: string): Promise<void> => {
   // One transaction per migration: a failure rolls back everything `up` did
   // and the `migrations` row, so a retry meets the real error, not leftovers.
   await db.begin(async (tx) => {
-    const guarded = guardPool(tx);
-    await migration.up(guarded);
-    await recordMigration(id, name, guarded);
+    await migration.up(tx);
+    await recordMigration(id, name, tx);
   });
 
   log.info("migrations", `Applied: ${filename}`);
@@ -162,9 +160,8 @@ export const rollbackMigration = async (filename: string): Promise<void> => {
   const id = filename.replace(".ts", "");
 
   await db.begin(async (tx) => {
-    const guarded = guardPool(tx);
-    await migration.down(guarded);
-    await removeMigration(id, guarded);
+    await migration.down(tx);
+    await removeMigration(id, tx);
   });
 
   log.info("migrations", `Rolled back: ${filename}`);
