@@ -3,13 +3,13 @@
   "description": "A full-stack TypeScript starter that gives AI coding agents guardrails",
   "version": "7.5.0",
   "engines": {
-    "bun": ">=1.4.5"
+    "bun": ">=1.5.0"
   },
   "scripts": {
     "build": "bun run build:client && bun run build:css",
     "build:client": "bun run scripts/build-assets.ts --kind=js",
     "build:css": "bun run scripts/build-assets.ts --kind=css",
-    "start": "bun --no-env-file run src/server/main.ts",
+    "start": "bun --no-env-file --disallow-code-generation-from-strings run src/server/main.ts",
     "dev": "bun run build && bun run --parallel --no-orphans dev:client dev:server dev:css",
     "dev:client": "bun run scripts/build-assets.ts --kind=js --watch",
     "dev:server": "bun --watch run src/server/main.ts",
@@ -26,7 +26,7 @@
     "bench": "bun run scripts/benchmark.ts",
     "lint": "biome check src",
     "lint:write": "biome check src --write",
-    "typecheck": "bun --bun tsc --noEmit",
+    "typecheck": "bun check --no-script",
     "check": "bun run lint && bun run typecheck",
     "audit": "bun audit --audit-level=high",
     "generate:pepper": "bun -e \"console.log(require('crypto').randomBytes(32).toString('hex'))\"",
@@ -40,10 +40,9 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.10",
     "@happy-dom/global-registrator": "21.0.4",
-    "@types/bun": "1.4.5",
+    "@types/bun": "1.5.0",
     "@types/node": "26.6.12",
-    "happy-dom": "21.0.4",
-    "typescript": "7.0.2"
+    "happy-dom": "21.0.4"
   },
   "dependencies": {
     "preact": "11.3.0",

@@ -8,6 +8,13 @@ if (!process.env.DATABASE_URL) {
 
 let closing = false;
 
+// The pool recycling a connection on schedule. Matched by code, not message:
+// Bun rewords its messages between releases.
+const RECYCLE_CODES = new Set([
+  "ERR_POSTGRES_IDLE_TIMEOUT",
+  "ERR_POSTGRES_LIFETIME_TIMEOUT",
+]);
+
 const pool = new SQL(process.env.DATABASE_URL, {
   // Keep the pool healthy on hosts whose private network silently drops idle
   // TCP connections (common on hosting platforms). Recycle connections before they go stale so
@@ -22,7 +29,8 @@ const pool = new SQL(process.env.DATABASE_URL, {
     // Idle-timeout and max-lifetime closes are the pool doing its job —
     // recycling connections before the network drops them. Only surface
     // genuinely unexpected closes (e.g. network resets).
-    if (/idle timeout|lifetime/i.test(err.message)) return;
+    const { code } = err as { code?: string };
+    if (code && RECYCLE_CODES.has(code)) return;
     log.warn("database", `Connection closed unexpectedly: ${err.message}`);
   },
 });
@@ -32,10 +40,10 @@ const pool = new SQL(process.env.DATABASE_URL, {
  * guarding it here covers every query without a call site changing.
  *
  * Guarded rather than bare because the check is cheap next to a round trip and
- * it turns two silent data-corrupting bindings into a throw at the call site,
- * in production as much as in tests: a 500 is recoverable and a column full of
- * "[object Object]" is not. `utils/sql-guard.ts` has the two bindings and why
- * neither raises an error of its own.
+ * it turns a silent data-corrupting binding into a throw at the call site, in
+ * production as much as in tests: a 500 is recoverable and a column full of
+ * comma-joined arrays is not. `utils/sql-guard.ts` has the binding and why it
+ * raises no error of its own.
  */
 export const db: SQL = guardPool(pool);
 

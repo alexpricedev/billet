@@ -110,7 +110,7 @@ parallel with a database per worker.
 ### Code Quality
 
 - **Biome** linting with zero-warning enforcement (`--max-warnings 0`) — no `any` types, no `console` statements, no unused variables
-- **TypeScript** strict mode with `noUnusedLocals` and `noUnusedParameters`
+- **TypeScript** strict mode with `noUnusedLocals` and `noUnusedParameters`, checked by Bun's built-in `bun check` — no `typescript` package to install
 - **Pre-commit hook** in `.githooks/` that runs the build, lint and typecheck before every commit — `bun install` points git at it (`scripts/install-hooks`), no hook manager involved
 - **GitHub Actions CI** — lint, build, and the full test suite run on every PR (`.github/workflows/ci.yml`); gate merges behind them with required status checks (see [runbooks/CI.md](runbooks/CI.md))
 - **Pinned toolchain** — `.bun-version` and `engines.bun` fix the Bun version, and CI installs from the same file, so the toolchain changes on a commit rather than on Bun's release schedule; a weekly workflow opens the PR for each new Bun release (`.github/workflows/bun-version.yml`)

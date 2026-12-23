@@ -2,10 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { Glob } from "bun";
 
 // The Bun.SQL mistakes a running query can't catch, as a test rather than a
-// paragraph. `services/database.ts` guards every bound parameter, but three of
-// the four hazards are invisible to it: two are legal SQL the driver builds
-// wrongly, and one is a test that hangs instead of failing. Those only fail
-// where they are written, so this is where they fail.
+// paragraph. `services/database.ts` guards every bound parameter, but a
+// stringified object is a legal string to it, and a pool built elsewhere never
+// reaches it. Those only fail where they are written, so this is where they
+// fail.
 //
 // `.claude/rules/database.md` has each hazard and its replacement. Add an
 // exemption only with the reason written next to it.
@@ -55,21 +55,6 @@ const queryBodies = (source: string): string[] =>
   );
 
 const FORBIDDEN: Rule[] = [
-  {
-    name: "an array bound into ANY()",
-    match: (source) => /=\s*ANY\(\s*\$\{/i.test(source),
-    why: "a JS array binds as one comma-joined value, and Postgres answers `insufficient data left in message` — an error naming neither the parameter nor the query. Interpolate `inList(values)` instead",
-  },
-  {
-    name: "sql.array()",
-    match: (source) => /\b(?:db|sql)\.array\(/.test(source),
-    why: "it double-quotes every element, so ['A'] arrives as \"A\" with the quotes inside the value. For a text[] column use `textArrayLiteral(values)`",
-  },
-  {
-    name: "expect() on a tagged template",
-    match: (source) => /expect\(\s*(?:db|sql|testDb)\s*`/.test(source),
-    why: "a Bun.SQL tagged template is a lazy thenable, so .rejects never settles and the file times out with no failing assertion to point at. Use `expectQueryToReject` from test-utils/helpers",
-  },
   {
     name: "an unguarded pool",
     match: (source) => /new SQL\(/.test(source),

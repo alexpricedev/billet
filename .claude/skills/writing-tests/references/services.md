@@ -54,14 +54,13 @@ for user fixtures.
 
 ## Asserting that a query fails
 
-`expectQueryToReject(() => db`…`)` from `test-utils/helpers.ts`, never `expect(db`…`).rejects` —
-which neither works nor fails. A Bun.SQL tagged template is a lazy thenable rather than a Promise,
-so `.rejects` never settles and the file times out at 60s with no failing assertion to point at.
+`expectQueryToReject(() => db`…`)` from `test-utils/helpers.ts`. It also catches the parameter
+guard, which throws before there is a query for `expect(db`…`).rejects` to look at.
 
 The pool a test gets from `testDatabase()` is guarded like the production one, so binding an array
-or a plain object throws rather than silently writing `"a,b"` or `"[object Object]"`. Use `inList`,
-`textArrayLiteral` and `jsonbValue` from `src/server/utils/sql.ts`; `.claude/rules/database.md` has
-the four hazards.
+where the SQL doesn't say array throws rather than silently writing `"a,b"`. Use `= ANY(${ids})`,
+`${tags}::text[]`, or `inList` and `jsonbValue` from `src/server/utils/sql.ts`;
+`.claude/rules/database.md` has the reasoning.
 
 ## What to cover
 

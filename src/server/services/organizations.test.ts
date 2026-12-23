@@ -115,8 +115,6 @@ describe("Organizations Service with PostgreSQL", () => {
     test("the role CHECK rejects a value outside the three", async () => {
       const { user } = await seedOwner();
 
-      // expectQueryToReject, not expect().rejects — see the helper for why a
-      // tagged template never settles against it.
       await expectQueryToReject(
         () => db`
           UPDATE organization_members SET org_role = 'superuser'

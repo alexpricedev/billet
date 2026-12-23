@@ -39,7 +39,7 @@ export const handleFallback = async (req: Request): Promise<Response> => {
   }
 
   if (url.pathname.startsWith("/assets/")) {
-    const cached = handleAssetRequest(url);
+    const cached = handleAssetRequest(req, url);
     if (cached) return cached;
 
     const filename = url.pathname.slice("/assets/".length);

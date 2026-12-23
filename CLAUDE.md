@@ -220,13 +220,13 @@ ten-connection app pool. An explicit `TEST_WORKERS` is used as given but still r
 ### The pool is guarded, and it is the only tag
 
 `db` from `src/server/services/database.ts` is the single tag every query in the codebase uses, and
-it is a guarded `Proxy` over the pool — an array or an undeclared plain object bound as a parameter
-throws at the call site, in production as much as in tests. It has to be a throw: an array arrives
-as `"a,b"` and an object as `"[object Object]"`, both legal SQL with no error at any layer. Write
-`inList`, `textArrayLiteral` or `jsonbValue` from `src/server/utils/sql.ts` instead, and
-`expectQueryToReject` from `test-utils/helpers.ts` when asserting a query fails — `.rejects` on a
-tagged template hangs rather than failing. `src/server/database/driver-safety.test.ts` fails the
-suite on the ones the guard can't see. Detail and reasoning: `.claude/rules/database.md`.
+it is a guarded `Proxy` over the pool — an array bound where the SQL doesn't say array throws at the
+call site, in production as much as in tests, transactions included. It has to be a throw: where
+Postgres expects text an array arrives as `"a,b"`, legal SQL with no error at any layer. Write
+`= ANY(${ids})`, `${tags}::text[]`, or `inList` and `jsonbValue` from `src/server/utils/sql.ts`.
+Never `JSON.stringify` a value for `jsonb`; the guard can't see that one, so
+`src/server/database/driver-safety.test.ts` fails the suite on it. Detail and reasoning:
+`.claude/rules/database.md`.
 
 ### One preload sets the test environment
 
@@ -356,6 +356,8 @@ exactly, so `http://localhost` vs `http://localhost:3000` rejects every form pos
 
 `initAssets()` and `getAssetUrl()` no-op unless `NODE_ENV=production`, so asset URLs differ between
 dev and prod. In production the files must already exist in `dist/assets` or startup throws.
+`initAssets()` also compresses each bundle once and serves it from memory, so a production server
+doesn't pick up a rebuild until it restarts.
 
 Every bundle is named once, in `BUNDLES` (`src/server/services/bundles.ts`). The build and dev
 watchers (`scripts/build-assets.ts`, behind `build:client`, `build:css`, `dev:client` and `dev:css`),
@@ -383,7 +385,7 @@ Anything that reads or writes `dist/assets` in a test must call `setAssetsDirFor
 directory in `afterAll` — running that one file (`bun test src/server/services/assets.test.ts`, an
 editor's test button) deleted the running dev server's bundles, and every page went unstyled until
 someone ran `bun run build`. Every read of the directory goes through `assetsDir()`
-(`initAssets`, `handleAssetRequest`, `warnOnMissingDevBundles`, and `handleFallback`) so the
+(`initAssets`, `warnOnMissingDevBundles`, and `handleFallback`) so the
 override covers all of them; pass `null` in an `afterEach`/`finally` to restore it. It is
 deliberately not an env var — `ASSETS_DIR` in `bundles.ts` is where the build writes, so pointing
 a deployment somewhere else would only break boot.

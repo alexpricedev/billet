@@ -35,10 +35,29 @@ const COMPRESSIBLE_TYPES = new Set([
 // segment is ~1.5KB; anything under this fits in the first packet regardless.
 const MIN_COMPRESS_BYTES = 1024;
 
-// Dynamic (per-request) compression: mid-range levels, as the spec recommends.
-// Max levels (brotli 11 / gzip 9) belong on assets pre-compressed at build time.
-const BROTLI_QUALITY = 5;
-const GZIP_LEVEL = 6;
+export type Encoding = "br" | "gzip";
+
+// Per-request compression runs at mid-range levels, as the spec recommends. The
+// maximum is for bytes compressed once and served many times: the fingerprinted
+// bundles, which services/assets.ts compresses at boot.
+const DYNAMIC_LEVELS: Record<Encoding, number> = { br: 5, gzip: 6 };
+export const MAX_LEVELS: Record<Encoding, number> = { br: 11, gzip: 9 };
+
+export const compress = (
+  bytes: Uint8Array,
+  encoding: Encoding,
+  levels: Record<Encoding, number>,
+): Uint8Array<ArrayBuffer> => {
+  const buffer =
+    encoding === "br"
+      ? brotliCompressSync(bytes, {
+          params: { [constants.BROTLI_PARAM_QUALITY]: levels.br },
+        })
+      : gzipSync(bytes, { level: levels.gzip });
+  // node:zlib returns a Buffer (ArrayBufferLike-backed, which Response's typed
+  // BodyInit rejects); copy into a plain ArrayBuffer-backed Uint8Array.
+  return Uint8Array.from(buffer);
+};
 
 const compressibleType = (contentType: string | null): boolean => {
   if (!contentType) return false;
@@ -49,9 +68,9 @@ const compressibleType = (contentType: string | null): boolean => {
 // Pick the best encoding the client accepts. Deliberately simple: we honour the
 // presence of a token, not q-values, which is sufficient for br/gzip in every
 // real browser. Brotli wins when offered.
-const negotiateEncoding = (
+export const negotiateEncoding = (
   acceptEncoding: string | null,
-): "br" | "gzip" | null => {
+): Encoding | null => {
   if (!acceptEncoding) return null;
   const accepted = acceptEncoding.toLowerCase();
   if (accepted.includes("br")) return "br";
@@ -105,15 +124,7 @@ export const withCompression = async (
     });
   }
 
-  const buffer =
-    encoding === "br"
-      ? brotliCompressSync(bytes, {
-          params: { [constants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY },
-        })
-      : gzipSync(bytes, { level: GZIP_LEVEL });
-  // node:zlib returns a Buffer (ArrayBufferLike-backed, which Response's typed
-  // BodyInit rejects); copy into a plain ArrayBuffer-backed Uint8Array.
-  const compressed = Uint8Array.from(buffer);
+  const compressed = compress(bytes, encoding, DYNAMIC_LEVELS);
 
   headers.set("Content-Encoding", encoding);
   addEncodingVary(headers);
