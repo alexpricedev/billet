@@ -442,6 +442,8 @@ Set these in your hosting platform's service settings:
 | Healthcheck timeout | `30` |
 | Restart policy | On failure, max `3` retries |
 
+The host has to run the Bun version in `.bun-version`. If you deploy a Docker image, read the version from that file rather than writing it in the Dockerfile as well — [runbooks/CI.md](runbooks/CI.md#1c-one-bun-version-in-ci-and-in-production) shows how.
+
 Provision a PostgreSQL database and set the variables below. `CRYPTO_PEPPER` is the one secret you
 generate yourself (`bun run generate:pepper`).
 
