@@ -1,7 +1,22 @@
+import {
+  compress,
+  type Encoding,
+  MAX_LEVELS,
+  negotiateEncoding,
+} from "../utils/compression";
 import { ASSETS_DIR, BUNDLES } from "./bundles";
 import { log } from "./logger";
 
-const assetHashes = new Map<string, string>();
+// A production bundle, held in memory from boot. Its URL carries its hash, so
+// the bytes can't change while the server runs: each encoding is compressed
+// once, at the highest level, instead of on every request.
+interface Asset {
+  hash: string;
+  contents: Uint8Array<ArrayBuffer>;
+  encoded: Record<Encoding, Uint8Array<ArrayBuffer>>;
+}
+
+const assets = new Map<string, Asset>();
 
 // The bundles `bun run build` produces, from the one list in `bundles.ts`. In
 // production they get fingerprinted and hashed at boot; in development they are
@@ -37,12 +52,19 @@ export async function initAssets(): Promise<void> {
       throw new Error(`Asset file not found: ${filePath}`);
     }
 
-    const contents = await file.arrayBuffer();
+    const contents = await file.bytes();
     const hasher = new Bun.CryptoHasher("md5");
     hasher.update(contents);
     const hash = hasher.digest("hex").slice(0, 8);
 
-    assetHashes.set(filename, hash);
+    assets.set(filename, {
+      hash,
+      contents,
+      encoded: {
+        br: compress(contents, "br", MAX_LEVELS),
+        gzip: compress(contents, "gzip", MAX_LEVELS),
+      },
+    });
 
     log.info(
       "assets",
@@ -87,7 +109,7 @@ export function getAssetUrl(path: string): string {
     return path;
   }
 
-  const hash = assetHashes.get(filename);
+  const hash = assets.get(filename)?.hash;
   if (!hash) {
     return path;
   }
@@ -105,7 +127,7 @@ export function getAssetUrl(path: string): string {
 // only, because that is the only place the names are hashed at all.
 const HASHED_ASSET_PATTERN = /^\/assets\/([\w-]+)\.([a-f0-9]{8})\.(js|css)$/;
 
-export function handleAssetRequest(url: URL): Response | null {
+export function handleAssetRequest(req: Request, url: URL): Response | null {
   if (Bun.env.NODE_ENV !== "production") {
     return null;
   }
@@ -117,9 +139,9 @@ export function handleAssetRequest(url: URL): Response | null {
 
   const [, basename, hash, extension] = match;
   const filename = `${basename}.${extension}`;
-  const expectedHash = assetHashes.get(filename);
+  const asset = assets.get(filename);
 
-  if (hash !== expectedHash) {
+  if (hash !== asset?.hash) {
     // The body says text/plain for the reason /health does: a string with no
     // Content-Type is served as application/octet-stream, which a browser
     // downloads instead of showing.
@@ -129,14 +151,23 @@ export function handleAssetRequest(url: URL): Response | null {
     });
   }
 
-  const file = Bun.file(`${assetsDir()}/${filename}`);
-  const contentType =
-    extension === "js" ? "application/javascript" : "text/css";
-
-  return new Response(file, {
-    headers: {
-      "Cache-Control": "public, max-age=31536000, immutable",
-      "Content-Type": contentType,
-    },
+  const headers = new Headers({
+    "Cache-Control": "public, max-age=31536000, immutable",
+    "Content-Type": extension === "js" ? "application/javascript" : "text/css",
+    // On the uncompressed response too, or a shared cache that stored it first
+    // would hand it to every browser for a year.
+    Vary: "Accept-Encoding",
   });
+
+  // A bundle too small to shrink goes out as it is.
+  const encoding = negotiateEncoding(req.headers.get("Accept-Encoding"));
+  if (
+    encoding &&
+    asset.encoded[encoding].byteLength < asset.contents.byteLength
+  ) {
+    headers.set("Content-Encoding", encoding);
+    return new Response(asset.encoded[encoding], { headers });
+  }
+
+  return new Response(asset.contents, { headers });
 }

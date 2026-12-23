@@ -8,6 +8,7 @@ import {
   test,
 } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import {
   BUNDLE_FILENAMES,
   getAssetUrl,
@@ -35,6 +36,13 @@ const writeBundles = () => {
   }
 };
 
+const requestAsset = (path: string, acceptEncoding?: string) => {
+  const url = new URL(`http://localhost${path}`);
+  const headers = new Headers();
+  if (acceptEncoding) headers.set("Accept-Encoding", acceptEncoding);
+  return handleAssetRequest(new Request(url, { headers }), url);
+};
+
 describe("assets (non-production)", () => {
   beforeEach(() => {
     Bun.env.NODE_ENV = "test";
@@ -54,7 +62,7 @@ describe("assets (non-production)", () => {
 
   test("handleAssetRequest returns null", () => {
     const url = new URL("http://localhost/assets/main.abc12345.js");
-    expect(handleAssetRequest(url)).toBeNull();
+    expect(handleAssetRequest(new Request(url), url)).toBeNull();
   });
 });
 
@@ -99,9 +107,7 @@ describe("assets (production)", () => {
         new RegExp(`^/assets/${stem}\\.[a-f0-9]{8}\\.${ext}$`),
       );
 
-      const response = handleAssetRequest(
-        new URL(`http://localhost${hashedUrl}`),
-      );
+      const response = requestAsset(hashedUrl);
       expect(response).not.toBeNull();
       expect(response?.status).toBe(200);
       expect(response?.headers.get("Content-Type")).toBe(
@@ -122,7 +128,7 @@ describe("assets (production)", () => {
   test("handleAssetRequest serves js with cache headers", () => {
     const hashedUrl = getAssetUrl("/assets/main.js");
     const url = new URL(`http://localhost${hashedUrl}`);
-    const response = handleAssetRequest(url);
+    const response = handleAssetRequest(new Request(url), url);
 
     expect(response).not.toBeNull();
     expect(response?.headers.get("Cache-Control")).toBe(
@@ -136,15 +142,64 @@ describe("assets (production)", () => {
   test("handleAssetRequest serves css with correct content type", () => {
     const hashedUrl = getAssetUrl("/assets/main.css");
     const url = new URL(`http://localhost${hashedUrl}`);
-    const response = handleAssetRequest(url);
+    const response = handleAssetRequest(new Request(url), url);
 
     expect(response).not.toBeNull();
     expect(response?.headers.get("Content-Type")).toBe("text/css");
   });
 
+  describe("with a bundle worth compressing", () => {
+    const css = "body { color: var(--text); }\n".repeat(200);
+
+    beforeEach(async () => {
+      writeFileSync(`${FIXTURE_DIR}/main.css`, css);
+      await initAssets();
+    });
+
+    afterAll(writeBundles);
+
+    test.each([
+      ["br, gzip", "br", brotliDecompressSync],
+      ["gzip", "gzip", gunzipSync],
+    ] as const)(
+      "serves it compressed for Accept-Encoding: %s",
+      async (accept, encoding, decompress) => {
+        const response = requestAsset(getAssetUrl("/assets/main.css"), accept);
+        const body = new Uint8Array((await response?.arrayBuffer()) ?? []);
+
+        expect(response?.headers.get("Content-Encoding")).toBe(encoding);
+        expect(response?.headers.get("Vary")).toBe("Accept-Encoding");
+        expect(body.byteLength).toBeLessThan(css.length);
+        expect(new TextDecoder().decode(decompress(body))).toBe(css);
+      },
+    );
+
+    test("serves it plain, still varying, when no encoding is accepted", async () => {
+      const response = requestAsset(getAssetUrl("/assets/main.css"));
+
+      expect(response?.headers.has("Content-Encoding")).toBe(false);
+      expect(response?.headers.get("Vary")).toBe("Accept-Encoding");
+      expect(await response?.text()).toBe(css);
+    });
+
+    test("keeps serving the bytes its URL was hashed from after a rebuild", async () => {
+      const hashedUrl = getAssetUrl("/assets/main.css");
+      writeFileSync(`${FIXTURE_DIR}/main.css`, "body{}");
+
+      expect(await requestAsset(hashedUrl)?.text()).toBe(css);
+    });
+  });
+
+  test("leaves a bundle too small to shrink uncompressed", async () => {
+    const response = requestAsset(getAssetUrl("/assets/main.js"), "gzip");
+
+    expect(response?.headers.has("Content-Encoding")).toBe(false);
+    expect(await response?.text()).toBe(fixtureContent("main.js"));
+  });
+
   test("handleAssetRequest returns 404 for wrong hash", () => {
     const url = new URL("http://localhost/assets/main.00000000.js");
-    const response = handleAssetRequest(url);
+    const response = handleAssetRequest(new Request(url), url);
 
     expect(response).not.toBeNull();
     expect(response?.status).toBe(404);
@@ -165,7 +220,7 @@ describe("assets (production)", () => {
   // which is what the old pattern did and what this would catch.
   test("handleAssetRequest recognises a bundle name containing a hyphen", () => {
     const url = new URL("http://localhost/assets/cms-form.00000000.js");
-    const response = handleAssetRequest(url);
+    const response = handleAssetRequest(new Request(url), url);
 
     expect(response).not.toBeNull();
     expect(response?.status).toBe(404);
@@ -173,7 +228,7 @@ describe("assets (production)", () => {
 
   test("handleAssetRequest returns null for non-matching path", () => {
     const url = new URL("http://localhost/other/path");
-    expect(handleAssetRequest(url)).toBeNull();
+    expect(handleAssetRequest(new Request(url), url)).toBeNull();
   });
 });
 

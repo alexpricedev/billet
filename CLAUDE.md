@@ -356,6 +356,8 @@ exactly, so `http://localhost` vs `http://localhost:3000` rejects every form pos
 
 `initAssets()` and `getAssetUrl()` no-op unless `NODE_ENV=production`, so asset URLs differ between
 dev and prod. In production the files must already exist in `dist/assets` or startup throws.
+`initAssets()` also compresses each bundle once and serves it from memory, so a production server
+doesn't pick up a rebuild until it restarts.
 
 Every bundle is named once, in `BUNDLES` (`src/server/services/bundles.ts`). The build and dev
 watchers (`scripts/build-assets.ts`, behind `build:client`, `build:css`, `dev:client` and `dev:css`),
@@ -383,7 +385,7 @@ Anything that reads or writes `dist/assets` in a test must call `setAssetsDirFor
 directory in `afterAll` — running that one file (`bun test src/server/services/assets.test.ts`, an
 editor's test button) deleted the running dev server's bundles, and every page went unstyled until
 someone ran `bun run build`. Every read of the directory goes through `assetsDir()`
-(`initAssets`, `handleAssetRequest`, `warnOnMissingDevBundles`, and `handleFallback`) so the
+(`initAssets`, `warnOnMissingDevBundles`, and `handleFallback`) so the
 override covers all of them; pass `null` in an `afterEach`/`finally` to restore it. It is
 deliberately not an env var — `ASSETS_DIR` in `bundles.ts` is where the build writes, so pointing
 a deployment somewhere else would only break boot.
