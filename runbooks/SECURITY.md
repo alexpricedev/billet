@@ -159,6 +159,14 @@ nothing on the page evaluates a string. Frameworks that put expressions in
 attributes (Alpine, petite-vue, in-DOM Vue) need `'unsafe-eval'`; adding one
 means widening this policy.
 
+The server holds the same line. `bun run start` passes
+`--disallow-code-generation-from-strings`, so `eval` and `new Function` throw
+an `EvalError`, in dependencies as well as in this code. It does not cover
+`node:vm`. Bun ignores a flag it doesn't recognise without a word, so
+`start-script.test.ts` runs the script's own flags to prove they still block. A
+host whose start command isn't `bun run start` has to pass the flag itself, and
+a dependency that compiles templates or schemas from strings won't run under it.
+
 **The signed-out forms are CSRF-checked too, and need a cookie to be.**
 `/login`, `/signup`, `/forgot-password`, `/reset-password` and `/invites/accept`
 run `checkCsrf` inside `guardAuthForm`

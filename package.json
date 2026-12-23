@@ -9,7 +9,7 @@
     "build": "bun run build:client && bun run build:css",
     "build:client": "bun run scripts/build-assets.ts --kind=js",
     "build:css": "bun run scripts/build-assets.ts --kind=css",
-    "start": "bun --no-env-file run src/server/main.ts",
+    "start": "bun --no-env-file --disallow-code-generation-from-strings run src/server/main.ts",
     "dev": "bun run build && bun run --parallel --no-orphans dev:client dev:server dev:css",
     "dev:client": "bun run scripts/build-assets.ts --kind=js --watch",
     "dev:server": "bun --watch run src/server/main.ts",
