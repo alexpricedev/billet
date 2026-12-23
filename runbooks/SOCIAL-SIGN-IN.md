@@ -264,9 +264,9 @@ The rules live in `src/server/services/identities.ts` and nowhere else. In plain
   magic link can click "Continue with Google" and land in their existing account.
 - **First sign-in, and the provider doesn't vouch for the email:** nothing is attached. The visitor
   sees "Check your email to finish signing in with …" and gets a link that expires in 15 minutes.
-  **The link only works in the browser the sign-in started in** — opened on another device it
-  explains that and offers nothing to click. The way forward there is to sign in again on that
-  device. Only the newest link works, and one address is sent at most three in 15 minutes.
+  **The link only signs in the browser the sign-in started in.** Opened on another device it shows a
+  six-digit code to enter in the first browser, under "Check your email" or at `/login/code`. Only
+  the newest link, or the code it became, works, and one address is sent at most three in 15 minutes.
 - **No email at all** (or GitHub without a verified primary): refused, with a message to sign in
   another way.
 - **Connecting from `/account`** attaches the provider to the signed-in account whatever email it
@@ -342,7 +342,8 @@ under the `oauth` category.
 | "Google couldn't sign you in. Try again, or sign in another way." | The provider sent back any other `error=` — usually a scope, consent or registration problem on its side | `<provider> returned an error: <code>` |
 | "We couldn't reach Google. Try again in a moment." | Discovery, the code exchange or the profile call failed: a timeout, a wrong secret, an ID token that failed a check | `<provider> sign-in failed (<reason>): <detail>` — `invalid_client` in the detail points at the client ID or secret |
 | "Check your email…" but no email arrives | The address has had three in 15 minutes, or its account already has a different identity from this provider. The page is deliberately the same as a send | Nothing |
-| "Open this link in the browser where you started signing in…" | The emailed link was opened in another browser or device | Nothing |
+| "Your sign-in code" after pressing the button in the email's page | The emailed link was opened in another browser or device. The code finishes the sign-in in the first one | Nothing |
+| "This browser didn't start a sign-in…" on `/login/code` | The code is being entered in a browser that didn't ask for the link, or more than 15 minutes later | Nothing |
 
 A redirect URI the provider doesn't recognise never reaches Billet: the provider shows its own
 error page and nothing is logged here.
@@ -371,8 +372,11 @@ Migration `010_add_user_identities.ts` creates one table and alters none, for th
    `controllers/auth/index.ts`, `oauthProblems` from `utils/env.ts`, `providerLines` from
    `utils/startup.ts` and `main.ts`, and the `UNSET` list from `test-utils/test-env.ts`.
 3. Untangle the references that don't announce themselves:
-   - `services/auth.ts` — the `identity_link` token type and its lifetime, and the
-     `user_identities` sweep in `cleanupExpired`.
+   - `services/auth.ts` — the `identity_link` and `identity_code` token types and the first's
+     lifetime, and the `user_identities` sweep in `cleanupExpired`.
+   - `services/sign-in-code.ts` — the `identity_code` branch. The rest of it, `/login/code` and
+     migration `011` belong to magic links and stay.
+   - `controllers/auth/login-code.tsx` — `enabledProviders()` in `codesInUse`.
    - `services/email.ts` — the three identity emails.
    - `templates/auth-confirm.tsx` — the `identity-link` intent.
    - the login, sign-up and account controllers and templates — the provider buttons and the
@@ -409,8 +413,8 @@ container covers the generic client. Read emailed links from the console email p
    "Check your email" and no session. Open the link in the same browser, press "Finish signing
    in", and you are signed in. Sign in again: straight through.
 6. **The link is bound to the browser.** Repeat step 5 with a fresh address but open the link in a
-   different browser. It says to use the browser you started in and offers no button. Back in the
-   first browser it still works.
+   different browser and press the button. It shows a code and signs nobody in. Enter the code under
+   "Check your email" in the first browser: signed in there, and still not in the second.
 7. **Microsoft with `xms_edov`.** A user on a domain the tenant has verified signs in with no
    email step.
 8. **The limit.** Start the unverified sign-in for one address four times inside 15 minutes. Three

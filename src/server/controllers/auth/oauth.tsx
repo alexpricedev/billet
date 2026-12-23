@@ -1,5 +1,5 @@
-import { timingSafeEqual } from "node:crypto";
 import type { BunRequest } from "bun";
+import { LOGIN_CODE_PATH } from "../../components/sign-in-code-form";
 import { getSessionContext, type SessionContext } from "../../middleware/auth";
 import {
   checkCsrf,
@@ -39,13 +39,22 @@ import {
 import type { ProviderKey, ProviderProfile } from "../../services/oauth/types";
 import {
   getSessionIdFromRequest,
-  SESSION_COOKIE_NAME,
   setSessionCookie,
 } from "../../services/sessions";
-import { AuthConfirm, OAUTH_CONFIRM_PATH } from "../../templates/auth-confirm";
+import {
+  identifySignInBrowser,
+  rememberSignInBrowser,
+  type SignInBrowser,
+  signInBrowserHash,
+} from "../../services/sign-in-browser";
+import {
+  AuthConfirm,
+  OAUTH_CONFIRM_PATH,
+  OtherBrowserCode,
+} from "../../templates/auth-confirm";
 import { IdentityConfirmSent } from "../../templates/identity-confirm-sent";
 import { appUrl } from "../../utils/app-url";
-import { computeHMAC, generateSecureToken } from "../../utils/crypto";
+import { csrfTokens } from "../../utils/csrf-tokens";
 import { render404 } from "../../utils/errors";
 import { type FlashMessage, setFlashCookie } from "../../utils/flash";
 import { safeNextPath, withNext } from "../../utils/next-path";
@@ -57,49 +66,6 @@ import { landingAfterAuth } from "./landing";
 // browser to the provider and back, sends the mail a result calls for, and
 // issues the session.
 
-// Rule D's emailed link only works in the browser that started the sign-in.
-//
-// Without that, someone whose provider will claim any address they like can
-// have a genuine confirmation email sent to a stranger, and one click from the
-// stranger attaches the attacker's identity to the stranger's account. So the
-// callback that mints the token leaves this cookie beside it, and the confirm
-// POST refuses a token the cookie doesn't match. The stranger's browser never
-// has the cookie; the attacker's never has the token.
-//
-// Named after the session cookie for the reasons the state cookie is
-// (services/oauth/state.ts): worktrees on localhost, and the `__Host-` prefix
-// in production, which is why the path is "/".
-export const IDENTITY_LINK_COOKIE_NAME = `${SESSION_COOKIE_NAME}_idlink`;
-
-// The cookie holds an HMAC of the token, never the token. The prefix keeps it
-// from being the value user_tokens stores, which is the bare HMAC.
-const BINDING_CONTEXT = "identity-link:";
-
-const bindingFor = (rawToken: string): string =>
-  computeHMAC(BINDING_CONTEXT + rawToken);
-
-const bindToThisBrowser = (req: BunRequest, rawToken: string): void => {
-  req.cookies.set(IDENTITY_LINK_COOKIE_NAME, bindingFor(rawToken), {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/",
-    // No longer than the token it vouches for.
-    maxAge: IDENTITY_LINK_EXPIRY_MINUTES * 60,
-  });
-};
-
-const startedInThisBrowser = (req: BunRequest, rawToken: string): boolean => {
-  const held = req.cookies.get(IDENTITY_LINK_COOKIE_NAME);
-  if (!held) return false;
-
-  const actual = Buffer.from(held);
-  const expected = Buffer.from(bindingFor(rawToken));
-  return actual.length === expected.length && timingSafeEqual(actual, expected);
-};
-
-const OTHER_BROWSER =
-  "Open this link in the browser where you started signing in, or sign in again from this device.";
 const SPENT_LINK =
   "This link has already been used or has expired. Sign in again.";
 const EXPIRED_ATTEMPT = "That sign-in attempt expired. Try again.";
@@ -156,13 +122,14 @@ const signIn = async (
  * `rawToken` is null when the address has had its limit, or its account
  * already has a different identity from this provider. Neither may be told
  * apart from a send by whoever is looking at the response, so the body, the
- * status and the cookies don't depend on it: with no token, the binding cookie
- * is cut from a throwaway one and matches nothing. The send itself is awaited,
+ * status and the cookies don't depend on it. The send itself is awaited,
  * as /login's magic link is, so the timing still differs by a mail round trip
  * — the same trade the rest of auth makes.
  */
 const sendConfirmation = async (
   req: BunRequest,
+  ctx: SessionContext,
+  browser: SignInBrowser,
   provider: ProviderKey,
   state: OAuthState,
   result: Extract<ResolveIdentityResult, { kind: "confirm-email-sent" }>,
@@ -196,15 +163,28 @@ const sendConfirmation = async (
     }
   }
 
-  bindToThisBrowser(req, result.rawToken ?? generateSecureToken());
+  rememberSignInBrowser(req, browser);
 
-  return render(<IdentityConfirmSent providerLabel={label} />);
+  // The code form's CSRF token is cut from the session's secret, so a session
+  // made for this request has to reach the browser along with the page.
+  if (ctx.requiresSetCookie && ctx.sessionId) {
+    setSessionCookie(req, ctx.sessionId);
+  }
+
+  return render(
+    <IdentityConfirmSent
+      providerLabel={label}
+      codeCsrfToken={await csrfTokens(ctx).for(LOGIN_CODE_PATH)}
+      next={state.next}
+    />,
+  );
 };
 
 /** What each answer from the linking rules means to the browser. */
 const finish = async (
   req: BunRequest,
   ctx: SessionContext,
+  browser: SignInBrowser,
   provider: ProviderKey,
   state: OAuthState,
   result: ResolveIdentityResult,
@@ -296,7 +276,7 @@ const finish = async (
           );
 
     case "confirm-email-sent":
-      return sendConfirmation(req, provider, state, result);
+      return sendConfirmation(req, ctx, browser, provider, state, result);
 
     case "no-email":
       return leave(
@@ -476,13 +456,16 @@ export const oauth = {
     }
 
     try {
+      // Only rule D has a use for it, and only then is the cookie set.
+      const browser = identifySignInBrowser(req);
       const result = await resolveIdentity(
         profile,
         state.intent,
+        browser,
         state.userId ?? undefined,
       );
 
-      return await finish(req, ctx, provider, state, result);
+      return await finish(req, ctx, browser, provider, state, result);
     } catch (error) {
       log.error("oauth", `${provider} callback failed: ${error}`);
       return leave(
@@ -531,10 +514,6 @@ export const oauth = {
           // Through a mail client since the site last saw it.
           next={safeNextPath(url.searchParams.get("next"))}
           provider={provider}
-          // Comparing the cookie against the token in the URL reads nothing
-          // from the database and says nothing about whether the token is
-          // real — only whether this browser is the one that asked for it.
-          otherBrowser={!startedInThisBrowser(req, token)}
         />,
       );
     },
@@ -561,21 +540,23 @@ export const oauth = {
         return leave(req, login, "error", SPENT_LINK);
       }
 
-      // Before the token is touched. A refusal here spends nothing, so the
-      // link still works in the browser it was meant for.
-      if (!startedInThisBrowser(req, token)) {
-        return leave(req, login, "error", OTHER_BROWSER);
-      }
-
       try {
-        const userId = await confirmIdentity(token, provider);
+        const result = await confirmIdentity(
+          token,
+          provider,
+          signInBrowserHash(req),
+        );
 
-        // Its token is spent, or was never good.
-        req.cookies.delete(IDENTITY_LINK_COOKIE_NAME);
+        if (!result) return leave(req, login, "error", SPENT_LINK);
 
-        if (!userId) return leave(req, login, "error", SPENT_LINK);
+        // As on /auth/callback: another browser gets a code and no session.
+        if (result.kind === "code") {
+          return render(
+            <OtherBrowserCode intent="identity-link" code={result.code} />,
+          );
+        }
 
-        return await signIn(req, userId, next);
+        return await signIn(req, result.userId, next);
       } catch (error) {
         log.error("oauth", `identity confirmation failed: ${error}`);
         return leave(req, login, "error", SOMETHING_WRONG);

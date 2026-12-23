@@ -92,17 +92,19 @@ Rules that are not symmetrical between them:
   creates no session, and the token is the only thing presented, so there is
   nothing to forge; keeping it cookie-free is what lets the link work from a
   mail client's own browser. The rate limit is the guard there instead.
-- **`/auth/oauth/confirm` POSTs are CSRF-checked, and also bound to a browser.**
-  This is the link sent when a sign-in provider won't vouch for an email address
+- **`/auth/oauth/confirm` POSTs are CSRF-checked too.** This is the link sent
+  when a sign-in provider won't vouch for an email address
   ([SOCIAL-SIGN-IN.md](SOCIAL-SIGN-IN.md) §7). Following it signs in, so it gets
-  `/auth/callback`'s treatment. It then goes one further: the link only works in
-  the browser that started the sign-in, which holds a cookie matching the token.
-  Opened anywhere else, the `GET` says so and offers no button, and the `POST`
-  refuses without spending the token. That is deliberate and is the opposite of
-  `/auth/verify`'s works-anywhere rule — the person who triggers this email is
-  not necessarily the person who receives it
-  ([SECURITY.md §8](SECURITY.md#8-social-sign-in)). The email's copy tells the
-  recipient to open it in the same browser; keep that sentence if you edit it.
+  `/auth/callback`'s treatment.
+- **Those two sign in only the browser that asked.** The `GET` is the same page
+  everywhere, and says nothing about which browser it is in. The `POST` spends
+  the link either way, and in any other browser answers with a six-digit code to
+  type into the first one, at `/login/code`. That is the opposite of
+  `/auth/verify`'s works-anywhere rule, because the person who triggers one of
+  these emails is not necessarily the person who receives it
+  ([SECURITY.md §9](SECURITY.md#9-sign-in-links-and-the-browser-that-asked)).
+  **Never put the code in an email.** It is only worth showing because seeing it
+  means having opened the link.
 
 The redirect a provider sends the browser back on,
 `/auth/oauth/:provider/callback`, is a `GET` that acts and has no confirm step.

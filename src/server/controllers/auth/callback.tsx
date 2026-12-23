@@ -7,7 +7,12 @@ import {
   getSessionIdFromRequest,
   setSessionCookie,
 } from "../../services/sessions";
-import { AuthConfirm, CALLBACK_PATH } from "../../templates/auth-confirm";
+import { signInBrowserHash } from "../../services/sign-in-browser";
+import {
+  AuthConfirm,
+  CALLBACK_PATH,
+  OtherBrowserCode,
+} from "../../templates/auth-confirm";
 import type { LoginState } from "../../templates/login";
 import { safeNextPath, withNext } from "../../utils/next-path";
 import { redirect, render } from "../../utils/response";
@@ -20,6 +25,12 @@ const { setFlash } = stateHelpers<LoginState>();
  * Where a magic link lands, in two halves: the GET shows a confirm step and
  * the POST spends the token. See `AuthConfirm` for why the redemption can't
  * live on the GET.
+ *
+ * What the POST buys depends on the browser. The one that asked for the link is
+ * signed in; any other is shown a code to enter in that one, and is never
+ * offered a session here instead. That would put the session in whichever app
+ * opened the email, and let anyone sign a stranger in to their own account by
+ * sending them a link.
  */
 export const callback = {
   async index(req: BunRequest): Promise<Response> {
@@ -77,7 +88,15 @@ export const callback = {
     }
 
     try {
-      const result = await verifyMagicLink(token, getSessionIdFromRequest(req));
+      const result = await verifyMagicLink(
+        token,
+        signInBrowserHash(req),
+        getSessionIdFromRequest(req),
+      );
+
+      if ("code" in result) {
+        return render(<OtherBrowserCode intent="sign-in" code={result.code} />);
+      }
 
       if (!result.success) {
         // The address rides the flash cookie rather than the query string, so

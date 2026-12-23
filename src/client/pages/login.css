@@ -98,6 +98,27 @@
   text-align: center;
 }
 
+/* The code a sign-in link shows when it was opened in the wrong browser. It is
+   read off one screen and typed into another, so it is set large and spaced. */
+.sign-in-code {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  /* The last digit's spacing would pull the row off centre. */
+  margin-right: -0.2em;
+  text-align: center;
+}
+
+.sign-in-code-use {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin: var(--space-3) 0 var(--space-5);
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 .login-footer {
   color: var(--text-muted);
   font-size: 13px;

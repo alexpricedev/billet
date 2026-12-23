@@ -1,23 +1,30 @@
 import { AuthPage } from "../components/auth-page";
 import { Flash } from "../components/flash";
+import { SignInCodeForm } from "../components/sign-in-code-form";
 
 export interface IdentityConfirmSentProps {
   // What the provider's button is called: "Google", or OIDC_NAME.
   providerLabel: string;
+  // For the code form, and the same whether or not an email went out.
+  codeCsrfToken: string | null;
+  next: string | null;
 }
 
 /**
  * What a provider sign-in answers when the address has to be proven by email
  * first (rule D in services/identities.ts).
  *
- * The provider's label is the only thing that varies, and it has to stay that
- * way. This page is also what is shown when no email went out — the address
+ * Nothing here may depend on what happened. The provider's label and the
+ * destination are what the visitor asked for, and the CSRF token is their own
+ * session's. This page is also what is shown when no email went out — the address
  * has had its limit, or its account already has a different identity from this
  * provider — so anything here that depended on the outcome would tell whoever
- * is asking which of those it was. No address, no session, no token.
+ * is asking which of those it was. No address, no session, no emailed token.
  */
 export const IdentityConfirmSent = ({
   providerLabel,
+  codeCsrfToken,
+  next,
 }: IdentityConfirmSentProps) => (
   <AuthPage
     title="Check your email - Billet"
@@ -36,7 +43,8 @@ export const IdentityConfirmSent = ({
     <Flash
       tone="success"
       title={`Check your email to finish signing in with ${providerLabel}.`}
-      detail="We've sent you a link. Open it in this browser: it only works where you started signing in."
+      detail="We've sent you a link. Open it in this browser to finish."
     />
+    <SignInCodeForm csrfToken={codeCsrfToken} next={next} />
   </AuthPage>
 );

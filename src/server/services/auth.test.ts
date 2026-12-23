@@ -11,14 +11,17 @@ mock.module("./database", () => ({
 }));
 
 import {
+  type AuthResult,
   consumeUserToken,
-  createMagicLink,
+  createMagicLink as createMagicLinkFrom,
+  createSignInLink,
   createUserToken,
   findOrCreateUser,
   findUserByEmail,
   IDENTITY_LINK_EXPIRY_MINUTES,
   regenerateSession,
-  verifyMagicLink,
+  spendSignInLink,
+  verifyMagicLink as verifyMagicLinkIn,
 } from "./auth";
 import { db } from "./database";
 import {
@@ -26,6 +29,25 @@ import {
   deleteSession,
   getSessionContextFromDB,
 } from "./sessions";
+
+// Every link in this file is asked for and opened in one browser. What happens
+// in any other is sign-in-code.test.ts.
+const BROWSER = { hash: "browser-hash", requestedFrom: "Chrome on macOS" };
+
+const createMagicLink = (email: string) => createMagicLinkFrom(email, BROWSER);
+
+const verifyMagicLink = async (
+  rawToken: string,
+  previousSessionId?: string,
+): Promise<AuthResult> => {
+  const result = await verifyMagicLinkIn(
+    rawToken,
+    BROWSER.hash,
+    previousSessionId,
+  );
+  if ("code" in result) throw new Error("expected a session, got a code");
+  return result;
+};
 
 describe("Auth Service with PostgreSQL", () => {
   beforeEach(async () => {
@@ -335,7 +357,9 @@ describe("Auth Service with PostgreSQL", () => {
       const rawToken = await createUserToken(user.id, "email_verification");
 
       expect(await consumeUserToken(rawToken, "password_reset")).toBeNull();
-      expect(await consumeUserToken(rawToken, "magic_link")).toBeNull();
+      expect(
+        await spendSignInLink(rawToken, "magic_link", BROWSER.hash, db),
+      ).toBeNull();
       // Still spendable as its real type — the failed attempts didn't burn it.
       expect(await consumeUserToken(rawToken, "email_verification")).toBe(
         user.id,
@@ -352,10 +376,10 @@ describe("Auth Service with PostgreSQL", () => {
 
     test("gives each type its own lifetime", async () => {
       const user = await findOrCreateUser("ttl@example.com");
-      await createUserToken(user.id, "magic_link");
+      await createSignInLink(user.id, "magic_link", BROWSER);
       await createUserToken(user.id, "password_reset");
       await createUserToken(user.id, "email_verification");
-      await createUserToken(user.id, "identity_link");
+      await createSignInLink(user.id, "identity_link", BROWSER);
 
       const rows = await db`
         SELECT type, expires_at FROM user_tokens WHERE user_id = ${user.id}
@@ -377,12 +401,18 @@ describe("Auth Service with PostgreSQL", () => {
 
     test("will not spend an identity_link token as a magic link, or the reverse", async () => {
       const user = await findOrCreateUser("linktype@example.com");
-      const linkToken = await createUserToken(user.id, "identity_link");
-      const magicToken = await createUserToken(user.id, "magic_link");
+      const linkToken = await createSignInLink(
+        user.id,
+        "identity_link",
+        BROWSER,
+      );
+      const magicToken = await createSignInLink(user.id, "magic_link", BROWSER);
+      const spend = (token: string, type: "magic_link" | "identity_link") =>
+        spendSignInLink(token, type, BROWSER.hash, db);
 
-      expect(await consumeUserToken(linkToken, "magic_link")).toBeNull();
-      expect(await consumeUserToken(magicToken, "identity_link")).toBeNull();
-      expect(await consumeUserToken(linkToken, "identity_link")).toBe(user.id);
+      expect(await spend(linkToken, "magic_link")).toBeNull();
+      expect(await spend(magicToken, "identity_link")).toBeNull();
+      expect((await spend(linkToken, "identity_link"))?.userId).toBe(user.id);
     });
 
     test("consumes concurrently without double-spending", async () => {

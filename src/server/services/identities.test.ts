@@ -10,21 +10,41 @@ mock.module("./database", () => ({
   },
 }));
 
-import { consumeUserToken, createUserToken } from "./auth";
+import { createSignInLink, spendSignInLink } from "./auth";
 import { db } from "./database";
 import {
-  confirmIdentity,
+  confirmIdentity as confirmIdentityIn,
   disconnectIdentity,
   listIdentities,
   MAX_CONFIRMATION_EMAILS,
   type ResolveIdentityResult,
-  resolveIdentity,
+  resolveIdentity as resolveIdentityFrom,
 } from "./identities";
-import type { ProviderProfile } from "./oauth/types";
+import type { ProviderKey, ProviderProfile } from "./oauth/types";
 import { createAuthenticatedSession } from "./sessions";
 
 const GOOGLE = "https://accounts.google.com";
 const MICROSOFT = "https://login.microsoftonline.com/tenant-a/v2.0";
+
+// Every sign-in in this file starts and finishes in one browser. What rule D's
+// link does in any other is sign-in-code.test.ts.
+const BROWSER = { hash: "browser-hash", requestedFrom: "Chrome on macOS" };
+
+const resolveIdentity = (
+  profile: ProviderProfile,
+  intent: "sign-in" | "connect",
+  currentUserId?: string,
+) => resolveIdentityFrom(profile, intent, BROWSER, currentUserId);
+
+/** Follow the link where it was asked for: the user it signs in, or null. */
+const confirmIdentity = async (
+  rawToken: string,
+  provider: ProviderKey,
+): Promise<string | null> => {
+  const result = await confirmIdentityIn(rawToken, provider, BROWSER.hash);
+  if (result?.kind === "code") throw new Error("expected no code");
+  return result?.userId ?? null;
+};
 
 /** A Google profile whose address the provider vouches for. */
 const verified = (
@@ -797,18 +817,30 @@ describe("Identities service", () => {
     test("will not accept another type of token", async () => {
       await requestConfirmation(unverified());
       const users = await db`SELECT id FROM users`;
-      const magicLink = await createUserToken(users[0].id, "magic_link");
+      const magicLink = await createSignInLink(
+        users[0].id,
+        "magic_link",
+        BROWSER,
+      );
 
       expect(await confirmIdentity(magicLink, "microsoft")).toBeNull();
       expect((await identityRows())[0].confirmed_at).toBeNull();
       // And the magic link wasn't burnt by the attempt.
-      expect(await consumeUserToken(magicLink, "magic_link")).toBe(users[0].id);
+      const spent = await spendSignInLink(
+        magicLink,
+        "magic_link",
+        BROWSER.hash,
+        db,
+      );
+      expect(spent?.userId).toBe(users[0].id);
     });
 
     test("an identity_link token is not a magic link", async () => {
       const rawToken = await requestConfirmation(unverified());
 
-      expect(await consumeUserToken(rawToken, "magic_link")).toBeNull();
+      expect(
+        await spendSignInLink(rawToken, "magic_link", BROWSER.hash, db),
+      ).toBeNull();
     });
 
     // The form carries a provider and nothing else about the identity. The

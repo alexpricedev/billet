@@ -22,7 +22,7 @@ by default and hand you the pattern.
 | Area | Default state | Where |
 |---|---|---|
 | Analytics | None. `analytics.ts` is a mock (`getVisitorStats()` returns a fake count); `/api/stats` is unused | [`src/server/services/analytics.ts`](../src/server/services/analytics.ts) |
-| Cookies | Only strictly-necessary: `session_id` (auth) and `flash_*` (transient post-redirect state), all HMAC-signed, `HttpOnly`, `SameSite=Lax`, `Secure` in production. With a social sign-in provider enabled, two more of the same kind, set only while someone is signing in with one — see §7 | [`sessions.ts`](../src/server/services/sessions.ts), [`utils/flash.ts`](../src/server/utils/flash.ts) |
+| Cookies | Only strictly-necessary: `session_id` (auth) and `flash_*` (transient post-redirect state), all HMAC-signed, `HttpOnly`, `SameSite=Lax`, `Secure` in production. Two more of the same kind are set only while someone is signing in: one when a sign-in link is requested, and one during a social sign-in — see §7 | [`sessions.ts`](../src/server/services/sessions.ts), [`utils/flash.ts`](../src/server/utils/flash.ts) |
 | Client storage | One key, strictly necessary: `billet-theme` in `localStorage`, written only when the reader picks a theme from the toggle. No `sessionStorage`, no `IndexedDB`, nothing written on an ordinary page view | [`theme-toggle.ts`](../src/client/components/theme-toggle.ts) |
 | Fonts | Self-hosted (`font-src 'self'`) — no Google Fonts, no external font CDN | [`security-headers.ts`](../src/server/utils/security-headers.ts) |
 | Third-party egress | `connect-src 'self'` blocks XHR/fetch/beacon to other origins | [`security-headers.ts`](../src/server/utils/security-headers.ts) |
@@ -248,6 +248,25 @@ keep it out of logs. Billet's request path already logs no PII — preserve that
   expiry needs its own sweep added there** — the runbook's "enforce retention
   windows" line is that file, and nothing else will notice the omission.
 
+### Sign-in links: what is kept about the browser
+
+Requesting a magic link, or being sent a social sign-in confirmation, stores two things beside the
+token in `user_tokens`, because the link only signs in the browser that asked
+([SECURITY.md §9](SECURITY.md#9-sign-in-links-and-the-browser-that-asked)):
+
+| Column | What it is |
+|---|---|
+| `browser_hash` | An HMAC of a secret held in a cookie, itself derived from the session ID. Nothing about the person or the device goes into it |
+| `requested_from` | The browser and system, such as "Chrome on macOS", shown to whoever opens the link elsewhere so they can tell whether it was them. Picked from a fixed list; the User-Agent itself is not stored |
+
+**No IP address and no location**, though either would make that page more convincing: an IP is
+personal data the app otherwise never stores. Both columns leave with the row in the hourly sweep,
+once the 15-minute link has lapsed.
+
+**The cookie** is `<session cookie name>_signin`: an opaque value, `HttpOnly`, `SameSite=Lax`, 15 minutes. It
+is strictly necessary to a sign-in the visitor asked for, so it needs no consent, but list it with the
+session cookie (§4).
+
 ### Social sign-in: what a provider sends and what is kept
 
 Nothing here applies until a provider's variables are set
@@ -287,11 +306,10 @@ someone who may never finish; the hourly sweep deletes those once the 15-minute 
 That path also creates the `users` row for the address before it is proven, exactly as requesting
 a magic link does.
 
-**Cookies.** Two, both strictly necessary, `HttpOnly`, `SameSite=Lax`, and set only during a
-provider sign-in: `<session cookie name>_oauth` (the state of one round trip, ten minutes, deleted
-when the provider sends the browser back) and `<session cookie name>_idlink` (ties an emailed
-confirmation link to the browser that asked for it, 15 minutes, deleted when the link is used).
-Neither needs consent; both need disclosing with the session cookie.
+**Cookies.** `<session cookie name>_oauth` holds the state of one round trip: ten minutes, deleted
+when the provider sends the browser back. When the address has to be confirmed by email, the `_signin`
+cookie above is set as well, in password mode too. Both are strictly necessary, `HttpOnly` and
+`SameSite=Lax`. Neither needs consent; both need disclosing with the session cookie.
 
 **Email.** Connecting or disconnecting a provider sends a notice to the account's address. These
 are security notices, not marketing, and there is no opt-out.

@@ -88,12 +88,17 @@ import {
   createGuestSession,
   getSessionContextFromDB,
 } from "../../services/sessions";
+import {
+  identifySignInBrowser,
+  SIGN_IN_BROWSER_COOKIE_NAME,
+} from "../../services/sign-in-browser";
 import { staleCsrfToken } from "../../test-utils/auth-form";
 import { computeHMAC } from "../../utils/crypto";
 import type { FlashMessage } from "../../utils/flash";
 import { account } from "./account";
 import { login } from "./login";
-import { IDENTITY_LINK_COOKIE_NAME, oauth } from "./oauth";
+import { loginCode } from "./login-code";
+import { oauth } from "./oauth";
 
 // An account whose address is proven, which connecting needs: rule B refuses
 // an account that never showed it owns its address.
@@ -169,8 +174,8 @@ let mail: RecordingProvider;
 
 /**
  * One browser's cookies, carried from response to request the way a browser
- * would. The binding this controller adds is a statement about *which*
- * browser holds a cookie, so the tests need more than one of these.
+ * would. What rule D's link is worth depends on *which* browser opens it, so
+ * the tests need more than one of these.
  */
 class Browser {
   jar = new Map<string, string>();
@@ -326,6 +331,10 @@ class Browser {
     return this.post(CONFIRM_PATH, oauth.confirm.create, fields, options);
   }
 
+  enterCode(fields: Record<string, string>) {
+    return this.post("/login/code", loginCode.create, fields);
+  }
+
   disconnect(provider: string, options: { csrf?: string | false } = {}) {
     return this.post(
       `/auth/oauth/${provider}/disconnect`,
@@ -335,6 +344,13 @@ class Browser {
     );
   }
 }
+
+/** The code a page is showing. */
+const codeOn = (html: string): string => {
+  const code = html.match(/class="sign-in-code">(\d{6})</)?.[1];
+  if (!code) throw new Error("no code on the page");
+  return code;
+};
 
 /** The link in the last confirmation email, as its query parameters. */
 const emailedLink = (): Record<string, string> => {
@@ -1199,7 +1215,7 @@ describe("OAuth Controller", () => {
     describe("when the address has to be confirmed by email", () => {
       beforeEach(() => enable("microsoft"));
 
-      test("signs nobody in, emails the link and binds it to this browser", async () => {
+      test("signs nobody in, emails the link and ties it to this browser", async () => {
         const browser = new Browser();
 
         const { res, setCookies, link } = await requestConfirmation(
@@ -1224,19 +1240,36 @@ describe("OAuth Controller", () => {
         expect(link.next).toBe("/todos");
         expect(link.token).toBeTruthy();
 
-        const binding = setCookies.find((c) =>
-          c.startsWith(`${IDENTITY_LINK_COOKIE_NAME}=`),
+        const remembered = setCookies.find((c) =>
+          c.startsWith(`${SIGN_IN_BROWSER_COOKIE_NAME}=`),
         );
-        expect(binding).toContain(
-          `=${computeHMAC(`identity-link:${link.token}`)};`,
+        expect(remembered).toContain("HttpOnly");
+        expect(remembered).toContain("SameSite=Lax");
+        expect(remembered).toContain("Path=/");
+        expect(remembered).toContain("Max-Age=900");
+
+        // The row keeps a hash of what the browser holds, never the value.
+        const held = browser.jar.get(SIGN_IN_BROWSER_COOKIE_NAME) as string;
+        const tokens = await db`
+          SELECT browser_hash FROM user_tokens WHERE type = 'identity_link'
+        `;
+        expect(tokens[0].browser_hash).toBe(
+          computeHMAC(`signin-browser:${held}`),
         );
-        expect(binding).toContain("HttpOnly");
-        expect(binding).toContain("SameSite=Lax");
-        expect(binding).toContain("Path=/");
-        expect(binding).toContain("Max-Age=900");
-        // An HMAC of the token, and not the one the database keeps.
-        expect(binding).not.toContain(link.token);
-        expect(binding).not.toContain(computeHMAC(link.token));
+      });
+
+      test("offers the code form on the page that says to check your email", async () => {
+        const { res } = await requestConfirmation(
+          new Browser(),
+          "microsoft",
+          "claimed@example.com",
+          { next: "/todos" },
+        );
+        const html = await res.text();
+
+        expect(html).toContain('action="/login/code"');
+        expect(html).toContain('name="next" value="/todos"');
+        expect(html).toMatch(/name="_csrf" value="[^"]+"/);
       });
 
       // At the limit no token is minted and no email goes out. The page can't
@@ -1246,37 +1279,36 @@ describe("OAuth Controller", () => {
         const browser = new Browser();
 
         const first = await requestConfirmation(browser);
-        const firstBody = await first.res.text();
+        // The form's CSRF token is fresh on every render and says nothing.
+        const body = async (res: Response) =>
+          (await res.text()).replace(/name="_csrf" value="[^"]+"/, "");
+        const firstBody = await body(first.res);
         await requestConfirmation(browser);
         await requestConfirmation(browser);
         expect(mail.sent).toHaveLength(3);
 
-        const bindingBefore = browser.jar.get(IDENTITY_LINK_COOKIE_NAME);
+        const heldBefore = browser.jar.get(SIGN_IN_BROWSER_COOKIE_NAME);
         const fourth = await browser.signInWith("microsoft");
 
         expect(mail.sent).toHaveLength(3);
         expect(fourth.res.status).toBe(first.res.status);
-        expect(await fourth.res.text()).toBe(firstBody);
+        expect(await body(fourth.res)).toBe(firstBody);
         expect(fourth.res.headers.get("content-type")).toBe(
           first.res.headers.get("content-type"),
         );
 
-        // No token, but a cookie all the same, or its absence would say no
-        // email went out. It is cut from a throwaway token and binds nothing,
-        // so it also replaces the binding for the last real email: retrying
-        // past the limit costs this browser that link, which is the price of
-        // the answer not depending on the limit.
+        // No token, but the cookie is refreshed all the same, or its absence
+        // would say no email went out. It is the value the browser had, so the
+        // last real email still works here.
         expect(
           fourth.setCookies.some((c) =>
-            c.startsWith(IDENTITY_LINK_COOKIE_NAME),
+            c.startsWith(`${SIGN_IN_BROWSER_COOKIE_NAME}=`),
           ),
         ).toBe(true);
-        expect(browser.jar.get(IDENTITY_LINK_COOKIE_NAME)).not.toBe(
-          bindingBefore,
-        );
+        expect(browser.jar.get(SIGN_IN_BROWSER_COOKIE_NAME)).toBe(heldBefore);
       });
 
-      test("fails plainly, with no binding, when the email can't be sent", async () => {
+      test("fails plainly, and leaves no cookie, when the email can't be sent", async () => {
         spyOn(log, "error").mockImplementation(() => {});
         mail.failing = true;
         profile = profileFor("microsoft", { emailVerified: false });
@@ -1290,7 +1322,7 @@ describe("OAuth Controller", () => {
           type: "error",
           text: "Something went wrong. Please try again.",
         });
-        expect(browser.jar.has(IDENTITY_LINK_COOKIE_NAME)).toBe(false);
+        expect(browser.jar.has(SIGN_IN_BROWSER_COOKIE_NAME)).toBe(false);
       });
     });
 
@@ -1397,7 +1429,6 @@ describe("OAuth Controller", () => {
       expect(html).toContain('name="provider" value="microsoft"');
       expect(html).toContain('name="next" value="/todos"');
       expect(html).toMatch(/name="_csrf" value="[^"]+"/);
-      expect(html).not.toContain("Open this link in the browser");
     });
 
     test("hands a browser with no session one, so the form's token can verify", async () => {
@@ -1410,41 +1441,21 @@ describe("OAuth Controller", () => {
       expect(setCookies.some((c) => c.startsWith("session_id="))).toBe(true);
     });
 
-    // The person the email reached is not necessarily the person who asked
-    // for it. Their browser has no binding, and is told so instead of being
-    // offered a button.
-    test("warns a browser that didn't start the sign-in, and offers no form", async () => {
+    // Which browser this is comes out of the POST. Saying so here would mean
+    // looking the token up on a GET.
+    test("renders the same form in a browser that didn't start the sign-in", async () => {
       const { link } = await requestConfirmation(new Browser());
 
       const { res } = await new Browser().openConfirm(link);
       const html = await res.text();
 
       expect(res.status).toBe(200);
-      expect(html).toContain(
-        "Open this link in the browser where you started signing in, or sign in again from this device.",
-      );
-      expect(html).not.toContain("<form");
-      expect(html).not.toContain(link.token);
-    });
-
-    test("warns a browser whose binding is for a different link", async () => {
-      const { link } = await requestConfirmation(new Browser());
-
-      const other = new Browser();
-      await requestConfirmation(other, "microsoft", "other@example.com");
-      const { res } = await other.openConfirm(link);
-
-      expect(await res.text()).toContain("Open this link in the browser");
+      expect(html).toContain(`action="${CONFIRM_PATH}"`);
+      expect(html).toContain(`name="token" value="${link.token}"`);
     });
 
     test("renders the form for an unknown token without judging it", async () => {
-      const browser = new Browser();
-      browser.jar.set(
-        IDENTITY_LINK_COOKIE_NAME,
-        computeHMAC("identity-link:not-a-real-token"),
-      );
-
-      const { res } = await browser.openConfirm({
+      const { res } = await new Browser().openConfirm({
         token: "not-a-real-token",
         provider: "microsoft",
       });
@@ -1486,10 +1497,6 @@ describe("OAuth Controller", () => {
       type: "error",
       text: "This link has already been used or has expired. Sign in again.",
     } as const;
-    const OTHER_BROWSER = {
-      type: "error",
-      text: "Open this link in the browser where you started signing in, or sign in again from this device.",
-    } as const;
 
     const unspent = async (email = "claimed@example.com") => {
       const tokens = await identityLinkTokens(email);
@@ -1504,7 +1511,7 @@ describe("OAuth Controller", () => {
       const { link } = await requestConfirmation(browser);
       const before = browser.sessionId;
 
-      const { res, setCookies } = await browser.submitConfirm(link);
+      const { res } = await browser.submitConfirm(link);
 
       expect(res.status).toBe(303);
       expect(res.headers.get("location")).toBe("/");
@@ -1518,15 +1525,9 @@ describe("OAuth Controller", () => {
       expect(identities[0].provider).toBe("microsoft");
       expect(identities[0].confirmed_at).not.toBeNull();
 
-      // The session it arrived with is gone, and so is the binding.
+      // The session it arrived with is gone.
       expect(browser.sessionId).not.toBe(before);
       expect(await getSessionContextFromDB(before)).toBeNull();
-      expect(
-        setCookies.some((c) =>
-          c.startsWith(`${IDENTITY_LINK_COOKIE_NAME}=; Max-Age=0`),
-        ),
-      ).toBe(true);
-      expect(browser.jar.has(IDENTITY_LINK_COOKIE_NAME)).toBe(false);
     });
 
     test("lands on the destination the link carried", async () => {
@@ -1555,83 +1556,89 @@ describe("OAuth Controller", () => {
       expect(res.headers.get("location")).toBe("/");
     });
 
-    // The attack the binding exists for. An attacker's provider claims the
-    // victim's address, so the victim is sent a genuine email. If the victim's
-    // click could confirm it, the attacker's identity would be on the victim's
-    // account.
+    // The attack the browser check exists for. An attacker's provider claims
+    // the victim's address, so the victim is sent a genuine email. If the
+    // victim's click could confirm it, the attacker's identity would be on the
+    // victim's account.
     describe("in a browser that didn't start the sign-in", () => {
-      test("refuses, spends nothing, and the link still works where it was meant to", async () => {
-        const attacker = new Browser();
+      test("shows a code, confirms nothing and signs nobody in", async () => {
         const { link } = await requestConfirmation(
-          attacker,
+          new Browser(),
           "microsoft",
           "victim@example.com",
         );
 
         const victim = await new Browser().visit();
         const { res } = await victim.submitConfirm(link);
+        const html = await res.text();
 
-        expect(res.status).toBe(303);
-        expect(res.headers.get("location")).toBe("/login");
-        expect(victim.flash()).toEqual(OTHER_BROWSER);
+        expect(res.status).toBe(200);
+        expect(codeOn(html)).toMatch(/^\d{6}$/);
+        expect(html).toContain("Never give this code to anyone");
+        expect(html).not.toContain("<form");
         expect(await sessionUser(victim.sessionId)).toBeNull();
-        expect(await unspent("victim@example.com")).toBe(true);
 
         const account = await userByEmail("victim@example.com");
         const identities = await identitiesOf(account?.id as string);
         expect(identities[0].confirmed_at).toBeNull();
-
-        // Unspent means unspent: the browser holding the binding can still
-        // use it.
-        const later = await attacker.submitConfirm(link);
-        expect(later.res.headers.get("location")).toBe("/");
       });
 
-      test("refuses a binding that is for a different token", async () => {
-        const { link } = await requestConfirmation(
-          new Browser(),
-          "microsoft",
-          "victim@example.com",
-        );
+      test("the code confirms the identity in the browser that started", async () => {
+        const laptop = new Browser();
+        const { link } = await requestConfirmation(laptop);
 
-        // This browser has a real binding of its own — for its own link.
-        const other = new Browser();
-        await requestConfirmation(other, "microsoft", "other@example.com");
-        const { res } = await other.submitConfirm(link);
+        const phone = await new Browser().visit();
+        const shown = await phone.submitConfirm(link);
+        const code = codeOn(await shown.res.text());
 
-        expect(res.headers.get("location")).toBe("/login");
-        expect(other.flash()).toEqual(OTHER_BROWSER);
-        expect(await unspent("victim@example.com")).toBe(true);
-        // And its own binding is left alone.
-        expect(other.jar.has(IDENTITY_LINK_COOKIE_NAME)).toBe(true);
+        const { res } = await laptop.enterCode({ code, next: "/todos" });
+
+        expect(res.status).toBe(303);
+        expect(res.headers.get("location")).toBe("/todos");
+        const user = await sessionUser(laptop.sessionId);
+        expect(user?.email).toBe("claimed@example.com");
+        const identities = await identitiesOf(user?.id as string);
+        expect(identities).toHaveLength(1);
+        expect(identities[0].confirmed_at).not.toBeNull();
+        // The phone only ever saw the code.
+        expect(await sessionUser(phone.sessionId)).toBeNull();
       });
 
-      test("refuses a binding the visitor made up", async () => {
-        const { link } = await requestConfirmation(
-          new Browser(),
-          "microsoft",
-          "victim@example.com",
-        );
+      test("the code is worth nothing in the browser that was shown it", async () => {
+        const { link } = await requestConfirmation(new Browser());
 
-        for (const forged of [link.token, "x", "0".repeat(64)]) {
+        // With a cookie of its own, as if it had a sign-in under way.
+        const other = await new Browser().visit();
+        other.jar.set(
+          SIGN_IN_BROWSER_COOKIE_NAME,
+          identifySignInBrowser(createBunRequest(`${ORIGIN}/login`)).value,
+        );
+        const shown = await other.submitConfirm(link);
+        const code = codeOn(await shown.res.text());
+
+        await other.enterCode({ code });
+
+        expect(await sessionUser(other.sessionId)).toBeNull();
+        const account = await userByEmail("claimed@example.com");
+        const identities = await identitiesOf(account?.id as string);
+        expect(identities[0].confirmed_at).toBeNull();
+      });
+
+      test("a cookie the visitor made up is no better than none", async () => {
+        for (const forged of ["x", "0".repeat(64), "A".repeat(43)]) {
+          const { link } = await requestConfirmation(
+            new Browser(),
+            "microsoft",
+            `victim-${forged.length}@example.com`,
+          );
           const victim = await new Browser().visit();
-          victim.jar.set(IDENTITY_LINK_COOKIE_NAME, forged);
+          victim.jar.set(SIGN_IN_BROWSER_COOKIE_NAME, forged);
 
           const { res } = await victim.submitConfirm(link);
 
-          expect(res.headers.get("location")).toBe("/login");
-          expect(victim.flash()).toEqual(OTHER_BROWSER);
+          expect(res.status).toBe(200);
+          expect(await sessionUser(victim.sessionId)).toBeNull();
         }
-        expect(await unspent("victim@example.com")).toBe(true);
-      });
-
-      test("keeps the destination on the way back to /login", async () => {
-        const { link } = await requestConfirmation(new Browser());
-
-        const victim = await new Browser().visit();
-        const { res } = await victim.submitConfirm({ ...link, next: "/todos" });
-
-        expect(res.headers.get("location")).toBe("/login?next=%2Ftodos");
       });
     });
 
@@ -1662,14 +1669,15 @@ describe("OAuth Controller", () => {
     test("a link works once", async () => {
       const browser = new Browser();
       const { link } = await requestConfirmation(browser);
-      const binding = browser.jar.get(IDENTITY_LINK_COOKIE_NAME) as string;
 
       await browser.submitConfirm(link);
 
-      // Even with the binding put back, as a browser that never dropped it
-      // would have.
+      // Signed out, in the same browser: it still has the cookie.
       const again = await new Browser().visit();
-      again.jar.set(IDENTITY_LINK_COOKIE_NAME, binding);
+      again.jar.set(
+        SIGN_IN_BROWSER_COOKIE_NAME,
+        browser.jar.get(SIGN_IN_BROWSER_COOKIE_NAME) as string,
+      );
       const { res } = await again.submitConfirm(link);
 
       expect(res.status).toBe(303);
@@ -1743,7 +1751,12 @@ describe("OAuth Controller", () => {
 
     const withIdentity = async (email = "owner@example.com") => {
       const user = await provenUser(email);
-      await resolveIdentity(profileFor("google"), "connect", user.id);
+      await resolveIdentity(
+        profileFor("google"),
+        "connect",
+        identifySignInBrowser(createBunRequest(`${ORIGIN}/account`)),
+        user.id,
+      );
 
       return { user, browser: await new Browser().signInAs(user.id) };
     };
@@ -1863,6 +1876,7 @@ describe("OAuth Controller", () => {
         await resolveIdentity(
           profileFor("google"),
           "connect",
+          identifySignInBrowser(createBunRequest(`${ORIGIN}/account`)),
           signedUp.user.id,
         );
         const browser = await new Browser().signInAs(signedUp.user.id);

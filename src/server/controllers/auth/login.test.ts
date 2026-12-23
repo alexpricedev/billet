@@ -64,12 +64,14 @@ import {
   createGuestSession,
   getSessionContextFromDB,
 } from "../../services/sessions";
+import { SIGN_IN_BROWSER_COOKIE_NAME } from "../../services/sign-in-browser";
 import { authFormPost, staleCsrfToken } from "../../test-utils/auth-form";
 import {
   disableProviders,
   enableProviders,
   providerForms,
 } from "../../test-utils/oauth-providers";
+import { computeHMAC } from "../../utils/crypto";
 import { login } from "./login";
 
 describe("Login Controller", () => {
@@ -114,6 +116,30 @@ describe("Login Controller", () => {
 
       expect(html).toContain("Check your email!");
       expect(html).toContain("We've sent you a magic link");
+    });
+
+    // Under the message, for when the link is opened on another device. The
+    // token has to be the code form's own, or every code would fail with a 403.
+    test("offers the code form once the link is sent, and not before", async () => {
+      const sessionId = await createGuestSession();
+      const open = async (state?: LoginState) => {
+        const request = createBunRequest(
+          "http://localhost:3000/login?next=/todos",
+          { headers: { cookie: `session_id=${sessionId}` } },
+        );
+        if (state) stateHelpers<LoginState>().setFlash(request, state);
+        return (await login.index(request)).text();
+      };
+
+      expect(await open()).not.toContain("/login/code");
+
+      const html = await open({ state: "email-sent" });
+      expect(html).toContain('action="/login/code"');
+      expect(html).toContain('name="next" value="/todos"');
+      const token = html.match(/name="_csrf" value="([^"]+)"/)?.[1] as string;
+      expect(
+        await verifyCsrfToken(sessionId, "POST", "/login/code", token),
+      ).toBe(true);
     });
 
     test("shows error message when error is provided", async () => {
@@ -238,6 +264,29 @@ describe("Login Controller", () => {
         WHERE user_id = ${(users[0] as any).id} AND type = 'magic_link'
       `;
       expect(tokens).toHaveLength(1);
+    });
+
+    test("ties the link to the browser that asked, and says what it was", async () => {
+      const formData = new FormData();
+      formData.append("email", "tied@example.com");
+      const request = await authFormPost("/login", formData);
+      request.headers.set(
+        "user-agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0",
+      );
+
+      await login.create(request);
+
+      const held = findSetCookie(request, SIGN_IN_BROWSER_COOKIE_NAME)?.match(
+        /=([^;]+)/,
+      )?.[1];
+      const tokens = await db`
+        SELECT browser_hash, requested_from FROM user_tokens
+      `;
+      expect(tokens[0].browser_hash).toBe(
+        computeHMAC(`signin-browser:${held}`),
+      );
+      expect(tokens[0].requested_from).toBe("Firefox on Windows");
     });
 
     test("normalizes email to lowercase", async () => {
@@ -408,6 +457,10 @@ describe("Login Controller", () => {
       expect(response.status).toBe(303);
       const setCookie = findSetCookie(request, "flash_state");
       expect(setCookie).toContain("email-sent");
+      // ...which includes the cookie a real send leaves.
+      expect(findSetCookie(request, SIGN_IN_BROWSER_COOKIE_NAME)).toContain(
+        "Max-Age=900",
+      );
 
       // ...but creates no user and issues no magic link.
       const users =
@@ -723,6 +776,10 @@ describe("Login Controller", () => {
       expect(flash).not.toContain("email-sent");
       expect(flash).toContain("Something went wrong");
       expect(flash).not.toContain(PASSWORD);
+      // A real password sign-in sends no link, so it leaves no such cookie.
+      expect(
+        findSetCookie(trapped, SIGN_IN_BROWSER_COOKIE_NAME),
+      ).toBeUndefined();
     });
 
     test("still enforces the honeypot and the rate limit", async () => {

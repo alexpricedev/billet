@@ -18,8 +18,17 @@ import { clientKey } from "./client-ip";
  * because that is the budget those routes have always shared: an attacker who
  * can spread guesses over four endpoints has four times the budget, and the
  * limits differ only in size, not in what they are protecting.
+ *
+ * `/login/code` has its own. Its page tells someone out of tries to go back to
+ * `/login` and ask for a new link, and tries spent from `auth` would have used
+ * up that request. Nothing is gained by spreading guesses to it: a code dies
+ * after five wrong ones whatever this allows.
  */
-export type RateLimitBucket = "auth" | "api-read" | "api-write";
+export type RateLimitBucket =
+  | "auth"
+  | "sign-in-code"
+  | "api-read"
+  | "api-write";
 
 const requestLog = new Map<string, number[]>();
 

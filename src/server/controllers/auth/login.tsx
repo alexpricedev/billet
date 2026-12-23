@@ -1,4 +1,5 @@
 import type { BunRequest } from "bun";
+import { LOGIN_CODE_PATH } from "../../components/sign-in-code-form";
 import { guestPageContext } from "../../middleware/auth";
 import {
   createMagicLink,
@@ -14,6 +15,7 @@ import {
   getSessionIdFromRequest,
   setSessionCookie,
 } from "../../services/sessions";
+import { rememberSignInBrowser } from "../../services/sign-in-browser";
 import type { LoginState } from "../../templates/login";
 import { Login } from "../../templates/login";
 import { appUrl } from "../../utils/app-url";
@@ -71,6 +73,11 @@ export const login = {
       <Login
         mode={authMode()}
         csrfToken={await tokens.for("/login")}
+        codeCsrfToken={
+          resolved.state === "email-sent"
+            ? await tokens.for(LOGIN_CODE_PATH)
+            : null
+        }
         providers={await providerChoices(tokens.for)}
         state={resolved}
         challenge={challenge}
@@ -94,6 +101,8 @@ export const login = {
 
       if (guard.reason === "honeypot") {
         log.warn("login", "honeypot tripped, dropping submission");
+        // The cookie is part of what a real send looks like.
+        if (!passwordAuthEnabled()) rememberSignInBrowser(req);
         setFlash(req, feignedFailure(guard.formData));
         return redirect(withNext("/login", next));
       }
@@ -159,7 +168,10 @@ const sendMagicLinkAndRedirect = async (
   next: string | null,
 ): Promise<Response> => {
   try {
-    const { user, rawToken } = await createMagicLink(email.toLowerCase());
+    const { user, rawToken } = await createMagicLink(
+      email.toLowerCase(),
+      rememberSignInBrowser(req),
+    );
 
     await getEmailService().sendMagicLink({
       to: { email: user.email },

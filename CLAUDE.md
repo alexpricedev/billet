@@ -275,8 +275,7 @@ verify and magic-link paths, which never touch identities, don't need to. Provin
 an account nobody had proven through a provider (`email_verified_at IS NULL`) still clears its
 password, its sessions **and** its confirmed identities. When the provider doesn't vouch for the email, the emailed `identity_link` token
 is tied to the one pending row written with it (a new attempt deletes the old row and spends the
-old tokens) and to the browser that started it (the `_idlink` cookie, checked before the token is
-touched). An address is sent at most three of those per token lifetime, counted in `user_tokens`
+old tokens, and any `identity_code` one became) and to the browser that started it (below). An address is sent at most three of those per token lifetime, counted in `user_tokens`
 spent or not, and at the limit nothing is written. The keep-a-way-in rule for disconnect lives
 inside the `DELETE`; the hidden button is cosmetic. `runbooks/SECURITY.md` §8 has the attack each
 one answers.
@@ -285,6 +284,14 @@ Every emailed link renders a confirm step on `GET` and spends its token on `POST
 scanners fetch each link they deliver, and a `GET` that redeemed would burn the token before the
 recipient clicked. `runbooks/EMAIL.md` has the rule and the reason `/auth/callback` is CSRF-checked
 while `/auth/verify` deliberately isn't.
+
+The two that sign in (`magic_link`, `identity_link`) are only worth a session in the browser that
+asked, known by the `_signin` cookie (`services/sign-in-browser.ts`). In any other, the `POST` spends
+the link and shows a six-digit code to enter in the first browser at `/login/code`. Don't add a "sign
+in here instead": opening a stranger's link would then sign you in to the stranger's account. Every
+answer that says "check your email" sets that cookie, whether or not anything was sent. A test that
+redeems a link has to send the cookie the request for it left. `runbooks/SECURITY.md` §9 has the
+reasoning, and the phishing risk it accepts.
 
 **`/auth/oauth/:provider/callback` is a `GET` that acts, and that is not the bug it looks like.**
 The rule above is about links that pass through an inbox. This URL is never mailed, and it can't

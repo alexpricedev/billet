@@ -245,8 +245,8 @@ export class EmailService {
    * Rule D's confirmation (services/identities.ts): the provider didn't vouch
    * for the address, so following this link is the proof. Anyone can cause
    * one to be sent to any address, which is why the footer has to make an
-   * unrequested copy harmless — and why the link only works in the browser
-   * that started the sign-in, which the intro says.
+   * unrequested copy harmless — and why the link only signs in the browser
+   * that started, and shows any other one a code.
    */
   async sendIdentityConfirmEmail(
     data: IdentityConfirmEmailData,
@@ -259,7 +259,7 @@ export class EmailService {
       {
         title: `Finish signing in to ${appName}`,
         heading: `Finish signing in with ${data.providerName}`,
-        intro: `Click the button below to finish signing in to ${appName} with ${data.providerName}. Open it in the same browser you started in. This link will expire in ${data.expiryMinutes} minutes.`,
+        intro: `Click the button below to finish signing in to ${appName} with ${data.providerName}. Open it in the same browser you started in, or it will show you a code to enter there. This link will expire in ${data.expiryMinutes} minutes.`,
         buttonLabel: "Finish signing in",
         url: data.confirmUrl,
         footer: `If you didn't try to sign in with ${data.providerName}, ignore this email. Nothing about your account changes.`,

@@ -11,15 +11,31 @@ mock.module("../../services/database", () => ({
   },
 }));
 
-import { createMagicLink } from "../../services/auth";
+import { createMagicLink as createMagicLinkFrom } from "../../services/auth";
 import { db } from "../../services/database";
 import { createOrganizationForUser } from "../../services/organizations";
+import {
+  identifySignInBrowser,
+  SIGN_IN_BROWSER_COOKIE_NAME,
+} from "../../services/sign-in-browser";
 import { createBunRequest, findSetCookie } from "../../test-utils/bun-request";
 import { handleGuarded } from "../../utils/security-headers";
 import { callback } from "./callback";
 import { login } from "./login";
 
 const ORIGIN = process.env.APP_URL as string;
+
+const CHROME_ON_MAC =
+  "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36";
+
+// The browser every link here is asked for from.
+const BROWSER = identifySignInBrowser(
+  createBunRequest(`${ORIGIN}/login`, {
+    headers: { "user-agent": CHROME_ON_MAC },
+  }),
+);
+
+const createMagicLink = (email: string) => createMagicLinkFrom(email, BROWSER);
 
 const cookieValue = (req: BunRequest, name: string): string => {
   const match = findSetCookie(req, name)?.match(new RegExp(`${name}=([^;]+)`));
@@ -49,20 +65,31 @@ const openLink = async (rawToken?: string, next?: string) => {
   };
 };
 
-/** Submitting that page's form — the step that spends the token. */
+/**
+ * Submitting that page's form — the step that spends the token. In the browser
+ * that asked for the link unless `browser` says otherwise; null is one that has
+ * never asked for any.
+ */
 const submitConfirm = async (opts: {
   token: string;
   csrfToken?: string;
   sessionId?: string;
   origin?: string;
   next?: string;
+  browser?: string | null;
 }) => {
+  const browser = opts.browser === undefined ? BROWSER.value : opts.browser;
+  const cookies = [
+    ...(opts.sessionId ? [`session_id=${opts.sessionId}`] : []),
+    ...(browser ? [`${SIGN_IN_BROWSER_COOKIE_NAME}=${browser}`] : []),
+  ];
+
   const req = createBunRequest(`${ORIGIN}/auth/callback`, {
     method: "POST",
     headers: {
       "content-type": "application/x-www-form-urlencoded",
       Origin: opts.origin ?? ORIGIN,
-      ...(opts.sessionId ? { cookie: `session_id=${opts.sessionId}` } : {}),
+      ...(cookies.length > 0 ? { cookie: cookies.join("; ") } : {}),
     },
     body: new URLSearchParams({
       _csrf: opts.csrfToken ?? "",
@@ -399,6 +426,111 @@ describe("Callback Controller", () => {
 
       expect(res.status).toBe(303);
       expect(errorFrom(res)).toContain(SPENT_LINK);
+    });
+  });
+
+  describe("POST /auth/callback in a browser that didn't ask for the link", () => {
+    const openElsewhere = async (
+      rawToken: string,
+      browser: string | null = null,
+    ) => {
+      const opened = await openLink(rawToken);
+      const sessionId = cookieValue(opened.req, "session_id");
+      const submitted = await submitConfirm({
+        token: rawToken,
+        csrfToken: opened.csrfToken,
+        sessionId,
+        browser,
+      });
+
+      return { ...submitted, sessionId, html: await submitted.res.text() };
+    };
+
+    test("shows a code, spends the link and starts no session", async () => {
+      const { user, rawToken } = await createMagicLink("phone@example.com");
+
+      const { req, res, html } = await openElsewhere(rawToken);
+
+      expect(res.status).toBe(200);
+      expect(html).toMatch(/class="sign-in-code">\d{6}</);
+      expect(findSetCookie(req, "session_id")).toBeUndefined();
+
+      const sessions = await db`
+        SELECT id_hash FROM sessions WHERE user_id = ${user.id}
+      `;
+      expect(sessions).toHaveLength(0);
+
+      const links = await db`
+        SELECT used_at FROM user_tokens
+        WHERE user_id = ${user.id} AND type = 'magic_link'
+      `;
+      expect(links[0].used_at).not.toBeNull();
+    });
+
+    test("says what asked, when, and never to pass the code on", async () => {
+      const { user, rawToken } = await createMagicLink("named@example.com");
+      await db`
+        UPDATE user_tokens
+        SET created_at = CURRENT_TIMESTAMP - INTERVAL '3 minutes'
+        WHERE user_id = ${user.id}
+      `;
+
+      const { html } = await openElsewhere(rawToken);
+
+      expect(html).toContain("Requested from Chrome on macOS, 3 minutes ago");
+      expect(html).toContain("Never give this code to anyone");
+      expect(html).toContain("Nothing happens without the code.");
+      expect(html).toContain(`${ORIGIN}/login/code`);
+    });
+
+    // There is no way round the code from here, on purpose.
+    test("offers no way to sign in here instead", async () => {
+      const { rawToken } = await createMagicLink("strict@example.com");
+
+      const { html } = await openElsewhere(rawToken);
+
+      expect(html).not.toContain("<form");
+      expect(html).not.toContain('href="/login');
+    });
+
+    // A browser that asked for a link of its own has a cookie too. It is the
+    // wrong one: this is login CSRF with the victim part-way through signing in.
+    test("a browser with a different request of its own gets a code as well", async () => {
+      const { rawToken } = await createMagicLink("attacker@example.com");
+      const other = identifySignInBrowser(createBunRequest(`${ORIGIN}/login`));
+
+      const { res, html } = await openElsewhere(rawToken, other.value);
+
+      expect(res.status).toBe(200);
+      expect(html).toContain("sign-in-code");
+    });
+
+    test("the link is spent, so a second press doesn't show another code", async () => {
+      const { rawToken } = await createMagicLink("twice@example.com");
+
+      await openElsewhere(rawToken);
+      const { res } = await openElsewhere(rawToken);
+
+      expect(res.status).toBe(303);
+      expect(res.headers.get("location")).toBe("/login");
+    });
+
+    test("shows no code when the CSRF check fails", async () => {
+      const { user, rawToken } = await createMagicLink("forged@example.com");
+      const opened = await openLink(rawToken);
+
+      const { res } = await submitConfirm({
+        token: rawToken,
+        sessionId: cookieValue(opened.req, "session_id"),
+        browser: null,
+      });
+
+      expect(res.status).toBe(403);
+      const tokens = await db`
+        SELECT type, used_at FROM user_tokens WHERE user_id = ${user.id}
+      `;
+      expect(tokens).toHaveLength(1);
+      expect(tokens[0].used_at).toBeNull();
     });
   });
 
