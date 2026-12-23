@@ -11,13 +11,18 @@ raw `bun` commands do not.
 ## The two commands
 
 ```bash
-bun run check    # biome lint + tsc --noEmit
+bun run check    # biome lint + bun check
 bun run test     # migrations, then every *.test.ts / *.test.tsx file
 ```
 
 `bun run check` is fast and should pass before you consider a change done. `bun run test` is the
 behavioural gate. The pre-commit hook runs `bun run build && bun run check`, so a lint or type
 error blocks the commit.
+
+Types are checked by Bun's built-in `bun check`, a port of the TypeScript compiler that reports the
+same errors; there is no `typescript` package here. Go through `bun run typecheck`: a bare
+`bun check` runs the package.json script of that name, lint included, which is also why the script
+passes `--no-script`.
 
 ## Targeted runs
 
