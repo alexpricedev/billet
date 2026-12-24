@@ -66,8 +66,9 @@ export const createGitHubClient = (
       what: "GitHub token endpoint",
     });
 
-    // GitHub reports a refused exchange — a spent code, a wrong secret — as
-    // HTTP 200 with an `error` field, so the status says nothing here.
+    // GitHub documents a refused exchange — a spent code, a wrong secret — as
+    // HTTP 200 with an `error` field, so a 200 alone proves nothing. A failed
+    // PKCE check answers 400, which requestJson has already thrown on.
     if (isRecord(body) && body.error !== undefined) {
       const errorCode = oauthErrorCode(body);
       throw new OAuthError(
