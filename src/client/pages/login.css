@@ -52,6 +52,7 @@
   font-size: 13px;
   margin-bottom: var(--space-5);
   text-align: center;
+  text-wrap: balance;
 }
 
 /* The banner styles its own title and detail now — these used to re-style the
@@ -117,6 +118,7 @@
   margin: var(--space-3) 0 var(--space-5);
   overflow-wrap: anywhere;
   text-align: center;
+  text-wrap: balance;
 }
 
 .login-footer {

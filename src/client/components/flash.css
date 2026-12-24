@@ -18,7 +18,7 @@
   gap: var(--space-3);
   line-height: 20px;
   margin: 0 0 var(--space-4);
-  padding: 12px 4px 12px 14px;
+  padding: 12px 14px;
 }
 
 .flash[data-tone="success"] {
@@ -114,8 +114,10 @@
   height: 44px;
   justify-content: center;
   /* Negative block margin so the 44px hit area — the WCAG 2.2 enhanced target
-     — does not make the banner taller than its text. */
-  margin: -12px 0;
+     — does not make the banner taller than its text. The inline one takes back
+     the banner's own padding, which has to stay for a page with no script,
+     where this button never shows and the text runs to the edge. */
+  margin: -12px -10px -12px 0;
   padding: 0;
   width: 44px;
 
