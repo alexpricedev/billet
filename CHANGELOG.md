@@ -7,6 +7,46 @@ after a merge is documented here under **Breaking changes**.
 Versions follow [semantic versioning](https://semver.org/): a major bump means a fork needs to
 change its own code after merging.
 
+## 8.0.1
+
+`bun run ws remove` could delete things that weren't its own. Removing a worktree called `login` also
+dropped the databases of one called `login-widget`, because it looked for parallel-test databases by a
+name prefix. Removal also threw away any `bun run wip` snapshots without a word, since a stashed tree
+looks clean. And a few worktree names were accepted that gave two checkouts the same database (#189).
+All of it is development tooling: the running app is what 8.0.0 served.
+
+**No migration, and no fork has code to change.** Some worktree names stop working, though, and one
+case needs a look before you remove it.
+
+### Breaking changes
+
+- **Some worktree names are refused.** `ws create` and `ws provision` turn down `test`, `w<number>`,
+  anything ending in `-test` or `-w<number>`, and names too long for a Postgres database name (46
+  characters when the base is `billet`). The error says which rule applied. Conductor workspaces and
+  `claude --worktree` go through the same check.
+- **Removing an existing worktree with one of those names is still dangerous.** The check doesn't
+  cover removal, so `ws remove foo-test` still drops `billet-foo-test`, which is also `foo`'s test
+  database. Compare the `DATABASE_URL` values in both worktrees first.
+- **Worktrees you already have keep the old script** until they take this release. Run `ws remove`
+  from an updated checkout, not from inside an older worktree.
+
+### Changed
+
+- **Claude Code asks before `ws remove` and `ws destroy`.** `.claude/settings.json` allowed every
+  `ws` command, `remove --force` included. It now allows `list`, `create` and `provision`.
+- **`ws remove` and the `WorktreeRemove` hook refuse while a worktree has `wip` snapshots**, and list
+  them. `--force` still discards them.
+
+### Fixed
+
+- **Only a worktree's own databases are dropped.** A parallel-test database is now exactly the
+  parent's name plus `-w<number>`.
+- **Git removes the worktree before its databases go.** Git refuses a locked worktree, which used to
+  leave it in place with its databases already dropped. If a drop fails after the removal, the error
+  names the databases left behind.
+- **`runbooks/CI.md` §1c tells forks with a Dockerfile to list `.worktrees` in `.dockerignore`.**
+  `COPY . .` otherwise copies every worktree into the image, each with its own `.env`.
+
 ## 8.0.0
 
 Billet now requires Bun 1.5, and hands it work that Billet or another package used to do. `bun check`
