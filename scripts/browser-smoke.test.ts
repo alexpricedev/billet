@@ -7,6 +7,7 @@ import {
   test,
 } from "bun:test";
 import type { Subprocess } from "bun";
+import { PROVIDER_ENV } from "../src/server/services/oauth/providers";
 
 // Real-browser smoke tests, run via `bun run test:browser`. They get a CI job
 // of their own (`.github/workflows/ci.yml`, "Browser smoke") rather than a place
@@ -290,6 +291,14 @@ beforeAll(async () => {
       APP_URL: BASE,
       CAPTCHA_ENABLED: "true",
       TEAMS_ENABLED: "true",
+      // Blank, not absent: the preload unset these, but this server reads
+      // `.env` again, and a developer's real Google keys would put that button
+      // first and send the click below to accounts.google.com.
+      ...Object.fromEntries(
+        Object.values(PROVIDER_ENV)
+          .flatMap(({ required, optional }) => [...required, ...optional])
+          .map((name) => [name, ""]),
+      ),
       // One social sign-in provider, so /login and /account draw their
       // provider buttons. The issuer is this server, which has no discovery
       // document: a click posts the real form, the start route fails to reach
