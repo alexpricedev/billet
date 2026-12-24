@@ -17,7 +17,7 @@ bun run ws create <name>              # worktree + branch + .env/.env.test + bun
 bun run ws create <name> --base=<ref> # cut from something other than origin's default branch
 bun run ws list                       # every worktree: branch, port, database, running or not
 bun run ws remove <name>              # drop its databases, remove the worktree; branch kept
-bun run ws remove <name> --force      # same, discarding uncommitted changes
+bun run ws remove <name> --force      # same, discarding uncommitted changes and wip snapshots
 bun run ws provision                  # re-run in the current worktree (idempotent)
 ```
 
@@ -46,7 +46,8 @@ the new tree on the shared port and databases, the second leaves its databases b
 get the same setup. The hook replaces Claude Code's own `git worktree add`, so
 `.worktreeinclude` is not read: `COPIED_FILES` in the script is the list instead.
 
-- `hook-remove` never forces: uncommitted work makes it exit non-zero, and the worktree stays.
+- `hook-remove` never forces: uncommitted work, or a `bun run wip` snapshot, makes it exit
+  non-zero, and the worktree stays.
 - Claude Code keeps a subagent's worktree when the subagent finishes and runs no remove hook,
   so its databases stay too. Clean up with `bun run ws list` and `bun run ws remove`.
 
@@ -59,6 +60,9 @@ counting what other runs have reserved, so several suites can run at once with n
 `too many clients`; if it still happens, something is opening a pool outside `testDatabase()`.
 
 ## Safety
+
+A name ending in `test`, or in `w` and a number, is refused, and so is one too long for a
+Postgres database name: either would share a database with another checkout.
 
 `destroy` drops a database only if its name ends in this worktree's `-<slug>` or
 `-<slug>-test` (plus their `-wN` parallel-test children). Run in the root checkout, `provision`

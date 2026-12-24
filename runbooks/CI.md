@@ -195,6 +195,10 @@ Keep `.bun-version` out of `.dockerignore`, or the check has nothing to read. A
 host that installs Bun itself has its own setting for the version: check that it
 reads `.bun-version`, and set it by hand if it doesn't.
 
+List `.worktrees` in `.dockerignore`, and your `WORKTREE_DIR` if it is another folder
+inside the repo. Each worktree is a full checkout with its own `.env` and `.env.test`,
+`COPY . .` takes them all, and a `.env` line matches only the one at the root.
+
 ## 2. Require the checks before merge
 
 By default GitHub treats check results as **advisory** — informational, not
