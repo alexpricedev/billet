@@ -115,12 +115,21 @@ address with us. Add a verified primary email on GitHub, or sign in another way.
 confirmation email is offered, because there is no address GitHub would vouch for to send it to.
 A private (hidden) email is fine: `/user/emails` returns it regardless of the public profile.
 
+GitHub enforces PKCE: checked against a real OAuth app in December 2026, it refused a code redeemed
+with a wrong or missing `code_verifier` and accepted the right one.
+
 The identity is keyed on GitHub's numeric user id, never the login, so renaming the GitHub account
 changes nothing.
 
 ---
 
 ## 5. Microsoft
+
+**Not yet run against a real Microsoft account** (as of December 2026). The tests cover the client
+with fake responses, and the generic client it shares its code with has been run against Keycloak.
+Before you launch with Microsoft, do steps 1, 3, 5 and 7 of §11 against your own registration. What
+only a real tenant can show is that the issuer and `oid` arrive as expected, and whether `xms_edov`
+is sent at all.
 
 1. In the Microsoft Entra admin centre: **App registrations → New registration**.
 2. **Supported account types** has to agree with `MICROSOFT_TENANT` below — the two are the same
