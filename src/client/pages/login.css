@@ -52,6 +52,7 @@
   font-size: 13px;
   margin-bottom: var(--space-5);
   text-align: center;
+  text-wrap: balance;
 }
 
 /* The banner styles its own title and detail now — these used to re-style the
@@ -69,6 +70,26 @@
   width: 100%;
 }
 
+/* The rule between the provider buttons and the form: a word with a hairline
+   either side. It is a paragraph, so a screen reader says "or" between the two
+   ways in rather than meeting a second form with no explanation. */
+.auth-divider {
+  align-items: center;
+  color: var(--text-muted);
+  display: flex;
+  font-size: 12px;
+  gap: var(--space-3);
+  margin: var(--space-4) 0;
+
+  &::before,
+  &::after {
+    background: var(--border);
+    content: "";
+    flex: 1;
+    height: 1px;
+  }
+}
+
 /* Secondary action inside the form itself — "forgot your password?" sits below
    the submit button rather than in the footer, where it would compete with the
    sign-in/sign-up cross-link. */
@@ -76,6 +97,28 @@
   font-size: 13px;
   margin: var(--space-4) 0 0;
   text-align: center;
+}
+
+/* The code a sign-in link shows when it was opened in the wrong browser. It is
+   read off one screen and typed into another, so it is set large and spaced. */
+.sign-in-code {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  /* The last digit's spacing would pull the row off centre. */
+  margin-right: -0.2em;
+  text-align: center;
+}
+
+.sign-in-code-use {
+  color: var(--text-secondary);
+  font-size: 13px;
+  margin: var(--space-3) 0 var(--space-5);
+  overflow-wrap: anywhere;
+  text-align: center;
+  text-wrap: balance;
 }
 
 .login-footer {

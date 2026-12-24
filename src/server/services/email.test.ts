@@ -221,6 +221,136 @@ describe("Email Service", () => {
       expect(message.subject).not.toContain("\r");
     });
 
+    test("sends an identity confirmation naming the provider, the expiry and the browser rule", async () => {
+      await emailService.sendIdentityConfirmEmail({
+        to: { email: "claimed@example.com" },
+        providerName: "Microsoft",
+        confirmUrl:
+          "https://example.com/auth/oauth/confirm?token=idl123&provider=microsoft",
+        expiryMinutes: 15,
+      });
+
+      expect(mockProvider.sentMessages).toHaveLength(1);
+      const message = mockProvider.sentMessages[0];
+
+      expect(message.subject).toBe("Finish signing in with Microsoft");
+      expect(message.to.email).toBe("claimed@example.com");
+      expect(message.html).toContain("<!DOCTYPE html>");
+      // The URL goes into an attribute, so its ampersand is escaped there.
+      expect(message.html).toContain(
+        "https://example.com/auth/oauth/confirm?token=idl123&amp;provider=microsoft",
+      );
+      expect(message.text).toContain(
+        "https://example.com/auth/oauth/confirm?token=idl123&provider=microsoft",
+      );
+
+      for (const body of [message.html, message.text]) {
+        expect(body).toContain("15 minutes");
+        expect(body).toContain(
+          "Open it in the same browser you started in, or it will show you a code to enter there.",
+        );
+      }
+    });
+
+    // Anyone can have this email sent to any address by pointing a provider
+    // they control at it, so the copy has to make an unrequested one harmless.
+    test("tells a recipient who didn't ask for the confirmation that nothing changes", async () => {
+      await emailService.sendIdentityConfirmEmail({
+        to: { email: "stranger@example.com" },
+        providerName: "Microsoft",
+        confirmUrl: "https://example.com/auth/oauth/confirm?token=x",
+        expiryMinutes: 15,
+      });
+
+      const message = mockProvider.sentMessages[0];
+      const line =
+        "If you didn't try to sign in with Microsoft, ignore this email. Nothing about your account changes.";
+
+      expect(message.html).toContain(line);
+      expect(message.text).toContain(line);
+    });
+
+    test("sends a provider-connected notice that says how to undo it", async () => {
+      await emailService.sendIdentityConnectedEmail({
+        to: { email: "owner@example.com" },
+        providerName: "GitHub",
+        accountUrl: "https://example.com/account",
+      });
+
+      const message = mockProvider.sentMessages[0];
+      const line =
+        "GitHub was connected to your account. If this wasn't you, someone else may be signed in to your account: disconnect it from your account page straight away.";
+
+      expect(message.subject).toBe("GitHub was connected to your account");
+      expect(message.to.email).toBe("owner@example.com");
+      expect(message.html).toContain(line);
+      expect(message.html).toContain("https://example.com/account");
+      expect(message.text).toContain(line);
+      expect(message.text).toContain("https://example.com/account");
+    });
+
+    test("sends a provider-disconnected notice", async () => {
+      await emailService.sendIdentityDisconnectedEmail({
+        to: { email: "owner@example.com" },
+        providerName: "Google",
+        accountUrl: "https://example.com/account",
+      });
+
+      const message = mockProvider.sentMessages[0];
+
+      expect(message.subject).toBe("Google was disconnected from your account");
+      expect(message.to.email).toBe("owner@example.com");
+      for (const body of [message.html, message.text]) {
+        expect(body).toContain("Google was disconnected from your account");
+        expect(body).toContain("https://example.com/account");
+      }
+    });
+
+    // The generic provider's name is OIDC_NAME: operator-set rather than typed
+    // by a user, but it is still text from outside this file on its way into
+    // markup and a header.
+    describe("provider name", () => {
+      const HOSTILE =
+        '<a href="https://evil.test">Acme</a>\r\nBcc: v@evil.test';
+
+      const send = {
+        confirm: () =>
+          emailService.sendIdentityConfirmEmail({
+            to: { email: "user@example.com" },
+            providerName: HOSTILE,
+            confirmUrl: "https://example.com/auth/oauth/confirm?token=x",
+            expiryMinutes: 15,
+          }),
+        connected: () =>
+          emailService.sendIdentityConnectedEmail({
+            to: { email: "user@example.com" },
+            providerName: HOSTILE,
+            accountUrl: "https://example.com/account",
+          }),
+        disconnected: () =>
+          emailService.sendIdentityDisconnectedEmail({
+            to: { email: "user@example.com" },
+            providerName: HOSTILE,
+            accountUrl: "https://example.com/account",
+          }),
+      };
+
+      for (const [name, deliver] of Object.entries(send)) {
+        test(`is escaped in the ${name} email and kept out of its subject header`, async () => {
+          await deliver();
+
+          const message = mockProvider.sentMessages[0];
+
+          expect(message.html).not.toContain('<a href="https://evil.test">');
+          expect(message.html).toContain(
+            "&lt;a href=&quot;https://evil.test&quot;",
+          );
+          expect(message.subject).not.toContain("\n");
+          expect(message.subject).not.toContain("\r");
+        });
+      }
+    });
+
     test("threads every auth email separately with its own X-Entity-Ref-ID", async () => {
       await emailService.sendVerifyEmail({
         to: { email: "same@example.com" },

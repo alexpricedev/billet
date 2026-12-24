@@ -7,6 +7,7 @@ import {
   test,
 } from "bun:test";
 import type { Subprocess } from "bun";
+import { PROVIDER_ENV } from "../src/server/services/oauth/providers";
 
 // Real-browser smoke tests, run via `bun run test:browser`. They get a CI job
 // of their own (`.github/workflows/ci.yml`, "Browser smoke") rather than a place
@@ -61,6 +62,25 @@ type NavBox = {
   fontWeight: string;
   lineHeight: string;
 };
+
+// Bun drives an installed Chrome over CDP off macOS; macOS uses the system
+// WebKit. The Chrome the CI job installs is not the distro package — its
+// sandbox helper isn't root-owned and Ubuntu restricts unprivileged user
+// namespaces — so headless Chrome there exits before the first page ("Chrome
+// process closed the pipe") unless it skips the sandbox, which is fine for a
+// browser that only ever loads this app on localhost. A small /dev/shm makes
+// it exit the same way, hence the second flag. Neither applies to WebKit, so
+// they're set only off macOS; passing argv also forces spawn mode, so CI
+// never connects to a Chrome some other process left running.
+const ON_CHROME = process.platform !== "darwin";
+const webViewBackend = ON_CHROME
+  ? {
+      backend: {
+        type: "chrome" as const,
+        argv: ["--no-sandbox", "--disable-dev-shm-usage"],
+      },
+    }
+  : {};
 
 let server: Subprocess;
 let view: InstanceType<typeof Bun.WebView>;
@@ -118,6 +138,68 @@ const clickThrough = (selector: string): Promise<void> =>
 const clickIntoView = async (selector: string): Promise<void> => {
   await view.scrollTo(selector, { block: "center" });
   await view.click(selector);
+};
+
+/**
+ * The path in the last magic link sent to an address. The console email
+ * provider prints the message to the server's stdout; scrape it from there,
+ * like a developer would in local dev.
+ */
+const emailedMagicLink = async (email: string): Promise<string> => {
+  const messageTo = (log: string) => log.slice(log.lastIndexOf(email));
+  const find = (log: string) =>
+    log.includes(email)
+      ? messageTo(log).match(/\/auth\/callback\?token=[^"'\s&]+/)?.[0]
+      : undefined;
+
+  const log = await until(
+    () => Promise.resolve(serverLog),
+    (text) => find(text) !== undefined,
+  );
+  const link = find(log);
+  if (!link) throw new Error("No magic link in the server log");
+  return link;
+};
+
+/**
+ * Run `fn` with a second browser: a phone-sized view that holds none of
+ * `view`'s cookies and leaves none behind.
+ *
+ * Every WebKit view has a jar of its own. Chrome is one process with one jar
+ * for all of them, so there `view`'s cookies are taken out for the duration
+ * and put back after. Nothing may drive `view` while `fn` runs.
+ */
+const inAnotherBrowser = async <T>(
+  fn: (other: InstanceType<typeof Bun.WebView>) => Promise<T>,
+): Promise<T> => {
+  type Cookie = Record<string, unknown>;
+  let held: Cookie[] = [];
+  if (ON_CHROME) {
+    const jar = await view.cdp<{ cookies: Cookie[] }>("Network.getCookies");
+    held = jar.cookies.map(
+      ({ name, value, domain, path, expires, httpOnly, sameSite }) => ({
+        name,
+        value,
+        domain,
+        path,
+        expires,
+        httpOnly,
+        sameSite,
+      }),
+    );
+    await view.cdp("Network.clearBrowserCookies");
+  }
+
+  const other = new Bun.WebView({ width: 390, height: 844, ...webViewBackend });
+  try {
+    return await fn(other);
+  } finally {
+    other.close();
+    if (ON_CHROME) {
+      await view.cdp("Network.clearBrowserCookies");
+      await view.cdp("Network.setCookies", { cookies: held });
+    }
+  }
 };
 
 /**
@@ -209,6 +291,23 @@ beforeAll(async () => {
       APP_URL: BASE,
       CAPTCHA_ENABLED: "true",
       TEAMS_ENABLED: "true",
+      // Blank, not absent: the preload unset these, but this server reads
+      // `.env` again, and a developer's real Google keys would put that button
+      // first and send the click below to accounts.google.com.
+      ...Object.fromEntries(
+        Object.values(PROVIDER_ENV)
+          .flatMap(({ required, optional }) => [...required, ...optional])
+          .map((name) => [name, ""]),
+      ),
+      // One social sign-in provider, so /login and /account draw their
+      // provider buttons. The issuer is this server, which has no discovery
+      // document: a click posts the real form, the start route fails to reach
+      // the "provider" and answers with a flash — the whole round trip without
+      // the browser ever leaving localhost.
+      OIDC_ISSUER: `${BASE}/smoke-issuer`,
+      OIDC_CLIENT_ID: "smoke",
+      OIDC_CLIENT_SECRET: "smoke",
+      OIDC_NAME: "Smoke SSO",
     },
     stdout: "pipe",
     stderr: "inherit",
@@ -233,29 +332,13 @@ beforeAll(async () => {
   );
   if (!ready) throw new Error(`Server did not answer on ${BASE}`);
 
-  // Bun drives an installed Chrome over CDP off macOS; macOS uses the system
-  // WebKit. The Chrome the CI job installs is not the distro package — its
-  // sandbox helper isn't root-owned and Ubuntu restricts unprivileged user
-  // namespaces — so headless Chrome there exits before the first page ("Chrome
-  // process closed the pipe") unless it skips the sandbox, which is fine for a
-  // browser that only ever loads this app on localhost. A small /dev/shm makes
-  // it exit the same way, hence the second flag. Neither applies to WebKit, so
-  // they're set only off macOS; passing argv also forces spawn mode, so CI
-  // never connects to a Chrome some other process left running.
   view = new Bun.WebView({
     width: 1280,
     height: 900,
     console: (type, ...args) => {
       if (type === "error") pageErrors.push(args.map(String).join(" "));
     },
-    ...(process.platform === "darwin"
-      ? {}
-      : {
-          backend: {
-            type: "chrome" as const,
-            argv: ["--no-sandbox", "--disable-dev-shm-usage"],
-          },
-        }),
+    ...webViewBackend,
   });
 });
 
@@ -1214,6 +1297,84 @@ describe("browser smoke", () => {
     expect(await view.evaluate<string>("window.__smoke")).toBe("same page");
   });
 
+  test("a provider button takes the button box and posts as a plain form", async () => {
+    await view.navigate(`${BASE}/login`);
+
+    // The button is a `.btn-secondary` stretched to the card, with a 16px mark
+    // beside its label. Compared against the form's own submit button rather
+    // than literals: whatever the house box is, the two share it. A variant
+    // class missing from the base selector list is what this catches — the
+    // button would keep its text and lose its height.
+    const boxes = await view.evaluate<{
+      provider: Record<string, number | string>;
+      submit: Record<string, number | string>;
+      mark: { width: number; height: number };
+      divider: { text: string; display: string; rules: number };
+      order: boolean;
+      enhanced: boolean;
+    }>(`(() => {
+      const provider = document.querySelector(".provider-buttons button");
+      const submit = document.querySelector("button.login-submit");
+      const divider = document.querySelector(".auth-divider");
+      const box = (el) => {
+        const style = getComputedStyle(el);
+        const rect = el.getBoundingClientRect();
+        return {
+          type: el.type,
+          display: style.display,
+          height: rect.height,
+          width: rect.width,
+          paddingLeft: parseFloat(style.paddingLeft),
+          borderRadius: parseFloat(style.borderTopLeftRadius),
+          borderWidth: parseFloat(style.borderTopWidth),
+          fontSize: parseFloat(style.fontSize),
+          fontWeight: Number(style.fontWeight),
+        };
+      };
+      const mark = provider.querySelector("svg").getBoundingClientRect();
+      const rule = (pseudo) =>
+        parseFloat(getComputedStyle(divider, pseudo).height) === 1 &&
+        parseFloat(getComputedStyle(divider, pseudo).width) > 20;
+      return {
+        provider: box(provider),
+        submit: box(submit),
+        mark: { width: mark.width, height: mark.height },
+        divider: {
+          text: divider.textContent,
+          display: getComputedStyle(divider).display,
+          rules: [rule("::before"), rule("::after")].filter(Boolean).length,
+        },
+        order:
+          provider.getBoundingClientRect().bottom <= divider.getBoundingClientRect().top &&
+          divider.getBoundingClientRect().bottom <= submit.getBoundingClientRect().top,
+        // Tier 1: nothing on the page is bound to the form, so it behaves the
+        // same with JavaScript off. The auth pages ship no client bundle at
+        // all — the captcha's script is the only one, and it isn't in here.
+        enhanced: provider.matches("[data-on]") || provider.form.matches("[data-on]") ||
+          !!document.querySelector('script[src*="main"]'),
+      };
+    })()`);
+
+    expect(boxes.provider).toEqual(boxes.submit);
+    expect(boxes.provider.type).toBe("submit");
+    expect(boxes.provider.height).toBeGreaterThanOrEqual(32);
+    expect(boxes.mark).toEqual({ width: 16, height: 16 });
+    expect(boxes.divider).toEqual({ text: "or", display: "flex", rules: 2 });
+    expect(boxes.order).toBe(true);
+    expect(boxes.enhanced).toBe(false);
+
+    // The click is a form post: the CSRF token minted for this provider's
+    // start route goes with it, the route tries the issuer, and the answer is
+    // a redirect back here with the reason. A refused token would be a 403
+    // page instead.
+    await clickThrough(".provider-buttons button");
+    const answered = await until(bodyText, (text) =>
+      text.includes("We couldn't reach Smoke SSO"),
+    );
+    expect(answered).toContain("We couldn't reach Smoke SSO");
+    expect(await view.evaluate<string>("location.pathname")).toBe("/login");
+  });
+
   test("the captcha solves its proof of work in the page", async () => {
     await view.navigate(`${BASE}/login`);
 
@@ -1237,6 +1398,64 @@ describe("browser smoke", () => {
     expect(solution.length).toBeGreaterThan(0);
   });
 
+  // `view` is the laptop that asks for the link; the email is opened on a phone.
+  test("a magic link opened in another browser shows a code that signs in the first", async () => {
+    const email = `smoke-code-${Date.now()}@example.com`;
+
+    // Continues from the solved captcha above.
+    await view.click("input[name='email']");
+    await view.type(email);
+    await clickThrough("button.login-submit");
+    await until(bodyText, (text) => text.includes("Check your email"));
+
+    const link = await emailedMagicLink(email);
+
+    const code = await inAnotherBrowser(async (phone) => {
+      await phone.navigate(`${BASE}${link}`);
+      await phone.click("form button.login-submit").catch(() => {});
+
+      const shown = await until(
+        () => phone.evaluate<string>("document.body.innerText").catch(() => ""),
+        (text) => text.includes("Your sign-in code"),
+      );
+      expect(shown).toContain("Never give this code to anyone");
+      expect(shown).not.toContain("Logout");
+
+      // Read off a phone and typed by hand, so it has to fit one.
+      const fits = await phone.evaluate<boolean>(
+        "document.documentElement.scrollWidth <= window.innerWidth",
+      );
+      expect(fits).toBe(true);
+
+      return phone.evaluate<string>(
+        `document.querySelector(".sign-in-code").textContent`,
+      );
+    });
+    expect(code).toMatch(/^\d{6}$/);
+
+    // The form under "Check your email", in the tab that never moved.
+    await view.click("input[name='code']");
+    await view.type(code);
+    await clickThrough("form[action='/login/code'] button");
+    const signedIn = await until(bodyText, (text) => text.includes("Logout"));
+    expect(signedIn).toContain("Logout");
+
+    // The journeys below start signed out, with a captcha solved.
+    await clickThrough("form[action='/auth/logout'] button");
+    await until(bodyText, (text) => !text.includes("Logout"));
+    await goto(`${BASE}/login`);
+    await until(
+      () =>
+        view
+          .evaluate<string>(
+            `document.querySelector(".captcha-status")?.textContent ?? ""`,
+          )
+          .catch(() => ""),
+      (text) => text === "Verified.",
+      20_000,
+    );
+  });
+
   test("a magic link signs in end to end, and GET does not redeem it", async () => {
     const email = `smoke-${Date.now()}@example.com`;
 
@@ -1250,14 +1469,7 @@ describe("browser smoke", () => {
 
     await until(bodyText, (text) => text.includes("Check your email"));
 
-    // The console email provider prints the message to the server's stdout;
-    // scrape the emailed URL from there, like a developer would in local dev.
-    const log = await until(
-      () => Promise.resolve(serverLog),
-      (text) => text.includes("/auth/callback?token=") && text.includes(email),
-    );
-    const link = log.match(/\/auth\/callback\?token=[^"'\s&]+/)?.[0];
-    if (!link) throw new Error("No magic link in the server log");
+    const link = await emailedMagicLink(email);
 
     // The flash text is in the document as soon as the redirect paints, which
     // can be before the login page has finished loading. Let it settle, then
@@ -1374,6 +1586,93 @@ describe("browser smoke", () => {
       (boxes) => agree(boxes) && boxes.anchor.height < panel.anchor.height,
     );
     expect(fallback.anchor).toEqual(fallback.button);
+  });
+
+  test("the account page's sign-in methods take the button box and post as plain forms", async () => {
+    // Continues signed in from the magic link above.
+    await view.navigate(`${BASE}/account`);
+
+    const section = await view.evaluate<{
+      heading: string;
+      name: string;
+      status: string;
+      label: string;
+      connect: {
+        type: string;
+        display: string;
+        height: number;
+        paddingLeft: number;
+        borderWidth: number;
+      };
+      reference: {
+        type: string;
+        display: string;
+        height: number;
+        paddingLeft: number;
+        borderWidth: number;
+      };
+      mark: { width: number; height: number };
+      inRow: boolean;
+      enhanced: boolean;
+    }>(`(() => {
+      const row = document.querySelector(".sign-in-method");
+      const connect = row.querySelector("button");
+      // The page's other bordered button, for a box to agree with.
+      const reference = document.createElement("button");
+      reference.type = "submit";
+      reference.className = "btn-secondary";
+      reference.textContent = "Reference";
+      row.closest("section").append(reference);
+      const box = (el) => {
+        const style = getComputedStyle(el);
+        return {
+          type: el.type,
+          display: style.display,
+          height: el.getBoundingClientRect().height,
+          paddingLeft: parseFloat(style.paddingLeft),
+          borderWidth: parseFloat(style.borderTopWidth),
+        };
+      };
+      const result = {
+        heading: row.closest("section").querySelector("h2").textContent,
+        name: row.querySelector(".sign-in-method-name").textContent,
+        status: row.querySelector(".sign-in-method-status").textContent,
+        label: connect.getAttribute("aria-label"),
+        connect: box(connect),
+        reference: box(reference),
+        mark: (({ width, height }) => ({ width, height }))(
+          row.querySelector("svg").getBoundingClientRect(),
+        ),
+        // One row: the button sits beside the name, not under it.
+        inRow:
+          connect.getBoundingClientRect().top <
+          row.querySelector(".sign-in-method-body").getBoundingClientRect().bottom,
+        // Tier 1: no binding on the button or its form, so the bundle this
+        // page does load leaves them alone and the post is the browser's own.
+        enhanced: connect.matches("[data-on]") || connect.form.matches("[data-on]"),
+      };
+      reference.remove();
+      return result;
+    })()`);
+
+    expect(section.heading).toBe("Sign-in methods");
+    expect(section.name).toBe("Smoke SSO");
+    expect(section.status).toBe("Not connected");
+    expect(section.label).toBe("Connect Smoke SSO");
+    expect(section.connect).toEqual(section.reference);
+    expect(section.connect.height).toBeGreaterThanOrEqual(32);
+    expect(section.mark).toEqual({ width: 16, height: 16 });
+    expect(section.inRow).toBe(true);
+    expect(section.enhanced).toBe(false);
+
+    // Connect is the start route with intent=connect, so a flow that can't
+    // start comes back to /account rather than /login.
+    await clickIntoView(".sign-in-method button").catch(() => {});
+    const answered = await until(bodyText, (text) =>
+      text.includes("We couldn't reach Smoke SSO"),
+    );
+    expect(answered).toContain("We couldn't reach Smoke SSO");
+    expect(await view.evaluate<string>("location.pathname")).toBe("/account");
   });
 
   test("/team fits a phone screen without scrolling sideways", async () => {

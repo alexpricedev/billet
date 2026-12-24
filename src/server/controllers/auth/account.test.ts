@@ -1,8 +1,25 @@
-import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  test,
+} from "bun:test";
 import { clearRateLimitLog } from "../../middleware/rate-limit";
-import { createBunRequest, findSetCookie } from "../../test-utils/bun-request";
+import {
+  createBunRequest,
+  findSetCookie,
+  getSetCookieHeaders,
+} from "../../test-utils/bun-request";
 import { testDatabase } from "../../test-utils/database";
 import { cleanupTestData, withIndexingAllowed } from "../../test-utils/helpers";
+import {
+  disableProviders,
+  enableProviders,
+  providerForms,
+} from "../../test-utils/oauth-providers";
 
 const connection = testDatabase();
 
@@ -13,7 +30,7 @@ mock.module("../../services/database", () => ({
 }));
 
 import { findOrCreateUser } from "../../services/auth";
-import { createCsrfToken } from "../../services/csrf";
+import { createCsrfToken, verifyCsrfToken } from "../../services/csrf";
 import { db } from "../../services/database";
 import {
   createOrganizationForUser,
@@ -27,6 +44,7 @@ import {
   createAuthenticatedSession,
   getSessionContextFromDB,
 } from "../../services/sessions";
+import { type FlashMessage, setFlashCookie } from "../../utils/flash";
 import { account } from "./account";
 
 const PASSWORD = "correct-horse-battery";
@@ -100,6 +118,32 @@ describe("Account Controller", () => {
       expect(html).toContain("Email and password");
     });
 
+    // Connecting and disconnecting a sign-in provider finish in another
+    // controller and leave their line on the cross-page key. Unread here, it
+    // would surface on whichever page happened to read that key next.
+    test("shows a message left by a flow that ended here, once", async () => {
+      const user = await findOrCreateUser("flashed@example.com");
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const request = getAccount(sessionId);
+      setFlashCookie<FlashMessage>(request, "message", {
+        text: "That Google account is already connected to a different account.",
+        type: "error",
+      });
+      const html = await (await account.index(request)).text();
+
+      expect(html).toContain(
+        "That Google account is already connected to a different account.",
+      );
+      expect(html).toContain('data-tone="danger"');
+      expect(getSetCookieHeaders(request)).toContain(
+        "flash_message=; Max-Age=0",
+      );
+
+      const again = await (await account.index(getAccount(sessionId))).text();
+      expect(again).not.toContain("already connected");
+    });
+
     test("hides the resend form once the address is confirmed", async () => {
       const signUp = await signUpWithPassword("done@example.com", PASSWORD);
       expect(signUp.success).toBe(true);
@@ -168,6 +212,197 @@ describe("Account Controller", () => {
       );
 
       expect(html).toContain('name="robots" content="noindex, nofollow"');
+    });
+  });
+
+  // Social sign-in's section. The preload pins every provider unset, so the
+  // tests above are the "none enabled" page; these switch providers on.
+  describe("GET /account sign-in methods", () => {
+    afterEach(() => {
+      disableProviders();
+    });
+
+    // What a completed connect or sign-in leaves behind. Written directly: the
+    // linking rules have their own tests, and this page only reads the rows.
+    const connect = async (
+      userId: string,
+      provider: string,
+      email: string | null,
+      confirmed = true,
+    ) => {
+      await db`
+        INSERT INTO user_identities
+          (user_id, provider, issuer, subject, email, confirmed_at)
+        VALUES (
+          ${userId}, ${provider}, ${`https://${provider}.example`},
+          ${`subject-${userId}`}, ${email},
+          ${confirmed ? new Date().toISOString() : null}
+        )
+      `;
+    };
+
+    // Connecting needs a proven address, so the page only offers it to one.
+    const provenUser = async (email: string) => {
+      const user = await findOrCreateUser(email);
+      await db`
+        UPDATE users SET email_verified_at = CURRENT_TIMESTAMP
+        WHERE id = ${user.id}
+      `;
+      return user;
+    };
+
+    const pageFor = async (sessionId: string) =>
+      (await account.index(getAccount(sessionId))).text();
+
+    test("has no section when no provider is configured", async () => {
+      const user = await findOrCreateUser("plain@example.com");
+      await connect(user.id, "google", "plain@gmail.com");
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const html = await pageFor(sessionId);
+
+      expect(html).not.toContain("Sign-in methods");
+      expect(html).not.toContain("/auth/oauth/");
+    });
+
+    test("offers no Connect while the address is unproven", async () => {
+      enableProviders("google", "github");
+      process.env.AUTH_MODE = "magic-link";
+      const user = await findOrCreateUser("unproven@example.com");
+      await connect(user.id, "google", "unproven@gmail.com");
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const html = await pageFor(sessionId);
+
+      expect(html).toContain(
+        "Confirm your email address above to connect a provider.",
+      );
+      expect(providerForms(html).map((form) => form.action)).toEqual([
+        "/auth/oauth/google/disconnect",
+      ]);
+    });
+
+    test("offers every enabled provider, in the fixed order, to an account with none", async () => {
+      enableProviders("oidc", "github", "google");
+      const user = await provenUser("fresh@example.com");
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const html = await pageFor(sessionId);
+      const forms = providerForms(html);
+
+      expect(html).toContain("<h2>Sign-in methods</h2>");
+      expect(forms.map((form) => form.action)).toEqual([
+        "/auth/oauth/google",
+        "/auth/oauth/github",
+        "/auth/oauth/oidc",
+      ]);
+      for (const { action, fields } of forms) {
+        expect(fields.intent).toBe("connect");
+        expect(
+          await verifyCsrfToken(sessionId, "POST", action, fields._csrf),
+        ).toBe(true);
+      }
+      expect(html).toContain("Acme SSO");
+    });
+
+    test("shows a connected provider with its address and a disconnect form of its own", async () => {
+      enableProviders("google", "github");
+      process.env.AUTH_MODE = "magic-link";
+      const user = await provenUser("linked@example.com");
+      await connect(user.id, "google", "linked@gmail.com");
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const html = await pageFor(sessionId);
+      const forms = providerForms(html);
+
+      expect(html).toContain("Connected as linked@gmail.com");
+      expect(forms.map((form) => form.action)).toEqual([
+        "/auth/oauth/google/disconnect",
+        "/auth/oauth/github",
+      ]);
+      // Bound to the disconnect path, and to nothing else — the start route's
+      // token must not disconnect, nor the other way round.
+      expect(
+        await verifyCsrfToken(
+          sessionId,
+          "POST",
+          "/auth/oauth/google/disconnect",
+          forms[0].fields._csrf,
+        ),
+      ).toBe(true);
+      expect(
+        await verifyCsrfToken(
+          sessionId,
+          "POST",
+          "/auth/oauth/google",
+          forms[0].fields._csrf,
+        ),
+      ).toBe(false);
+    });
+
+    // A pending row is an unproven claim, possibly a stranger's.
+    test("does not show an identity that was never confirmed", async () => {
+      enableProviders("google");
+      const user = await findOrCreateUser("pending@example.com");
+      await connect(user.id, "google", "stranger@gmail.com", false);
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const html = await pageFor(sessionId);
+
+      expect(html).not.toContain("stranger@gmail.com");
+      expect(html).toContain("Not connected");
+    });
+
+    test("never shows another account's identity", async () => {
+      enableProviders("google");
+      const other = await findOrCreateUser("other@example.com");
+      await connect(other.id, "google", "other@gmail.com");
+      const user = await findOrCreateUser("mine@example.com");
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const html = await pageFor(sessionId);
+
+      expect(html).not.toContain("other@gmail.com");
+      expect(html).toContain("Not connected");
+    });
+
+    test("password mode with no password names the reason instead of Disconnect", async () => {
+      enableProviders("google");
+      const user = await findOrCreateUser("locked@example.com");
+      await connect(user.id, "google", "locked@gmail.com");
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const html = await pageFor(sessionId);
+
+      expect(html).toContain("Set a password before disconnecting Google.");
+      expect(html).not.toContain("/auth/oauth/google/disconnect");
+    });
+
+    test("password mode with a password offers Disconnect", async () => {
+      enableProviders("google");
+      const signUp = await signUpWithPassword("safe@example.com", PASSWORD);
+      expect(signUp.success).toBe(true);
+      if (!signUp.success) return;
+      await connect(signUp.user.id, "google", "safe@gmail.com");
+      const sessionId = await createAuthenticatedSession(signUp.user.id);
+
+      const html = await pageFor(sessionId);
+
+      expect(html).toContain('action="/auth/oauth/google/disconnect"');
+      expect(html).not.toContain("Set a password before");
+    });
+
+    test("magic-link mode offers Disconnect on the only identity", async () => {
+      enableProviders("google");
+      process.env.AUTH_MODE = "magic-link";
+      const user = await findOrCreateUser("emailed@example.com");
+      await connect(user.id, "google", "emailed@gmail.com");
+      const sessionId = await createAuthenticatedSession(user.id);
+
+      const html = await pageFor(sessionId);
+
+      expect(html).toContain('action="/auth/oauth/google/disconnect"');
+      expect(html).not.toContain("Set a password before");
     });
   });
 

@@ -56,6 +56,20 @@ export interface OrgInviteEmailData {
   expiryDays: number;
 }
 
+export interface IdentityConfirmEmailData {
+  to: EmailAddress;
+  // What the provider's button is called: "Google", or OIDC_NAME.
+  providerName: string;
+  confirmUrl: string;
+  expiryMinutes: number;
+}
+
+export interface IdentityChangeEmailData {
+  to: EmailAddress;
+  providerName: string;
+  accountUrl: string;
+}
+
 /**
  * Escape a value on its way into the HTML body.
  *
@@ -223,6 +237,75 @@ export class EmailService {
         url: data.acceptUrl,
         footer:
           "If you weren't expecting this invitation, you can safely ignore this email.",
+      },
+    );
+  }
+
+  /**
+   * Rule D's confirmation (services/identities.ts): the provider didn't vouch
+   * for the address, so following this link is the proof. Anyone can cause
+   * one to be sent to any address, which is why the footer has to make an
+   * unrequested copy harmless — and why the link only signs in the browser
+   * that started, and shows any other one a code.
+   */
+  async sendIdentityConfirmEmail(
+    data: IdentityConfirmEmailData,
+  ): Promise<void> {
+    const appName = process.env.APP_NAME as string;
+
+    await this.deliver(
+      singleLine(`Finish signing in with ${data.providerName}`),
+      data.to,
+      {
+        title: `Finish signing in to ${appName}`,
+        heading: `Finish signing in with ${data.providerName}`,
+        intro: `Click the button below to finish signing in to ${appName} with ${data.providerName}. Open it in the same browser you started in, or it will show you a code to enter there. This link will expire in ${data.expiryMinutes} minutes.`,
+        buttonLabel: "Finish signing in",
+        url: data.confirmUrl,
+        footer: `If you didn't try to sign in with ${data.providerName}, ignore this email. Nothing about your account changes.`,
+      },
+    );
+  }
+
+  /**
+   * Sent to the account's own address whenever a provider is connected from
+   * /account. It is the defence when a stolen session is used to attach
+   * someone else's provider account: the owner hears about it.
+   */
+  async sendIdentityConnectedEmail(
+    data: IdentityChangeEmailData,
+  ): Promise<void> {
+    const appName = process.env.APP_NAME as string;
+
+    await this.deliver(
+      singleLine(`${data.providerName} was connected to your account`),
+      data.to,
+      {
+        title: `${data.providerName} was connected to your ${appName} account`,
+        heading: `${data.providerName} was connected`,
+        intro: `${data.providerName} was connected to your account. If this wasn't you, someone else may be signed in to your account: disconnect it from your account page straight away.`,
+        buttonLabel: "Review your account",
+        url: data.accountUrl,
+        footer: `You're receiving this because the ways to sign in to your ${appName} account changed.`,
+      },
+    );
+  }
+
+  async sendIdentityDisconnectedEmail(
+    data: IdentityChangeEmailData,
+  ): Promise<void> {
+    const appName = process.env.APP_NAME as string;
+
+    await this.deliver(
+      singleLine(`${data.providerName} was disconnected from your account`),
+      data.to,
+      {
+        title: `${data.providerName} was disconnected from your ${appName} account`,
+        heading: `${data.providerName} was disconnected`,
+        intro: `${data.providerName} was disconnected from your account and can no longer be used to sign in to it. If this wasn't you, review the sign-in methods on your account page.`,
+        buttonLabel: "Review your account",
+        url: data.accountUrl,
+        footer: `You're receiving this because the ways to sign in to your ${appName} account changed.`,
       },
     );
   }

@@ -5,6 +5,11 @@ import {
   devLoginUrl,
 } from "../services/dev-login";
 import { dim, link } from "../services/logger";
+import {
+  callbackUrl,
+  enabledProviders,
+  providerLabel,
+} from "../services/oauth/providers";
 
 type StartupOptions = {
   port: number;
@@ -98,3 +103,19 @@ export const startupLines = ({
 
   return ["", rule(at), ...rows];
 };
+
+/**
+ * One line per enabled sign-in provider, naming the callback URL to register
+ * in that provider's console — the one value that has to be copied out of
+ * this app and into theirs, character for character.
+ *
+ * Unlike everything above, this is built from APP_URL and not the bound port:
+ * it is the address the provider sends browsers back to, which is the public
+ * one. Logged with `log.detail`, so a dev panel doesn't repeat it on every
+ * restart and a captured boot log has it. No secret is ever part of it.
+ */
+export const providerLines = (): string[] =>
+  enabledProviders().map(
+    (key) =>
+      `${providerLabel(key)} sign-in enabled, callback URL: ${callbackUrl(key)}`,
+  );

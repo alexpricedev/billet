@@ -1,4 +1,5 @@
 import type { BunRequest } from "bun";
+import { LOGIN_CODE_PATH } from "../../components/sign-in-code-form";
 import { guestPageContext } from "../../middleware/auth";
 import {
   createMagicLink,
@@ -15,6 +16,7 @@ import {
   getSessionIdFromRequest,
   setSessionCookie,
 } from "../../services/sessions";
+import { rememberSignInBrowser } from "../../services/sign-in-browser";
 import type { SignupState } from "../../templates/signup";
 import { Signup } from "../../templates/signup";
 import { appUrl } from "../../utils/app-url";
@@ -24,6 +26,7 @@ import { redirect, render } from "../../utils/response";
 import { stateHelpers } from "../../utils/state";
 import { guardAuthForm, readEmail, readPassword } from "./form-guard";
 import { landingAfterAuth } from "./landing";
+import { providerChoices } from "./provider-choices";
 
 const { getFlash, setFlash } = stateHelpers<SignupState>();
 
@@ -51,10 +54,18 @@ export const signup = {
     // See login.index: the same value, rendered into the same hidden field.
     const next = safeNextPath(new URL(req.url).searchParams.get("next"));
 
+    const tokens = csrfTokens(ctx);
+
     return render(
       <Signup
         mode={authMode()}
-        csrfToken={await csrfTokens(ctx).for("/signup")}
+        csrfToken={await tokens.for("/signup")}
+        codeCsrfToken={
+          state.state === "email-sent"
+            ? await tokens.for(LOGIN_CODE_PATH)
+            : null
+        }
+        providers={await providerChoices(tokens.for)}
         state={state}
         challenge={challenge}
         next={next}
@@ -75,6 +86,8 @@ export const signup = {
 
       if (guard.reason === "honeypot") {
         log.warn("signup", "honeypot tripped, dropping submission");
+        // See login.tsx: a real send leaves this cookie too.
+        if (!passwordAuthEnabled()) rememberSignInBrowser(req);
         setFlash(req, feignedFailure(guard.formData));
         return redirect(withNext("/signup", next));
       }
@@ -134,7 +147,10 @@ const sendSignupLink = async (
   next: string | null,
 ): Promise<Response> => {
   try {
-    const { user, rawToken } = await createMagicLink(email.toLowerCase());
+    const { user, rawToken } = await createMagicLink(
+      email.toLowerCase(),
+      rememberSignInBrowser(req),
+    );
 
     await getEmailService().sendMagicLink({
       to: { email: user.email },

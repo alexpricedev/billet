@@ -22,7 +22,7 @@ by default and hand you the pattern.
 | Area | Default state | Where |
 |---|---|---|
 | Analytics | None. `analytics.ts` is a mock (`getVisitorStats()` returns a fake count); `/api/stats` is unused | [`src/server/services/analytics.ts`](../src/server/services/analytics.ts) |
-| Cookies | Only strictly-necessary: `session_id` (auth) and `flash_*` (transient/OAuth state), all HMAC-signed, `HttpOnly`, `SameSite=Lax`, `Secure` in production | [`sessions.ts`](../src/server/services/sessions.ts), [`utils/flash.ts`](../src/server/utils/flash.ts) |
+| Cookies | Only strictly-necessary: `session_id` (auth) and `flash_*` (transient post-redirect state), all HMAC-signed, `HttpOnly`, `SameSite=Lax`, `Secure` in production. Two more of the same kind are set only while someone is signing in: one when a sign-in link is requested, and one during a social sign-in — see §7 | [`sessions.ts`](../src/server/services/sessions.ts), [`utils/flash.ts`](../src/server/utils/flash.ts) |
 | Client storage | One key, strictly necessary: `billet-theme` in `localStorage`, written only when the reader picks a theme from the toggle. No `sessionStorage`, no `IndexedDB`, nothing written on an ordinary page view | [`theme-toggle.ts`](../src/client/components/theme-toggle.ts) |
 | Fonts | Self-hosted (`font-src 'self'`) — no Google Fonts, no external font CDN | [`security-headers.ts`](../src/server/utils/security-headers.ts) |
 | Third-party egress | `connect-src 'self'` blocks XHR/fetch/beacon to other origins | [`security-headers.ts`](../src/server/utils/security-headers.ts) |
@@ -172,10 +172,13 @@ must disclose, at minimum:
 1. **Controller identity** — legal/entity name, postal address, privacy contact
 2. **Data categories** — what you collect (account, usage, IP/technical, payment…).
    With `AUTH_MODE=password` this includes an authentication credential: the
-   stored argon2id hash of the user's password, plus `email_verified_at`
+   stored argon2id hash of the user's password, plus `email_verified_at`.
+   With a social sign-in provider enabled it includes the provider's identifier
+   for the user and the address it reported (§7)
 3. **Processing purposes** — why, per category
 4. **Lawful basis** — GDPR Art. 6 per purpose (consent, contract, legitimate interest…)
-5. **Recipients / processors** — name them (e.g. your analytics vendor, host), and any non-EU/UK transfers + safeguards
+5. **Recipients / processors** — name them (e.g. your analytics vendor, host), and any non-EU/UK transfers + safeguards.
+   Each sign-in provider you enable belongs here by name (§7)
 6. **Retention periods** — how long, per category
 7. **User rights** — access, rectify, erase, restrict, port, object, complain to a supervisory authority
 8. **Cookies & tracking** — inline or link to a cookie notice. Include the
@@ -235,7 +238,8 @@ keep it out of logs. Billet's request path already logs no PII — preserve that
   behavioural data; set and enforce retention windows on anything you do store.
 - **Expired rows are swept hourly**, not left to accumulate.
   [`services/cleanup.ts`](../src/server/services/cleanup.ts), run hourly from the
-  `JOBS` list in [`services/jobs.ts`](../src/server/services/jobs.ts), deletes expired `user_tokens` and `sessions`, plus — with
+  `JOBS` list in [`services/jobs.ts`](../src/server/services/jobs.ts), deletes expired `user_tokens` and `sessions`,
+  social sign-in identities that were never confirmed (below), plus — with
   `TEAMS_ENABLED=true` — expired invites that were never accepted. Nothing reads
   an expired row either way (every query filters `expires_at`), so this is
   purely a retention measure: a spent magic-link token keeps a live-looking hash,
@@ -243,6 +247,80 @@ keep it out of logs. Billet's request path already logs no PII — preserve that
   kept deliberately as the record of who joined via whom. **A new table with an
   expiry needs its own sweep added there** — the runbook's "enforce retention
   windows" line is that file, and nothing else will notice the omission.
+
+### Sign-in links: what is kept about the browser
+
+Requesting a magic link, or being sent a social sign-in confirmation, stores two things beside the
+token in `user_tokens`, because the link only signs in the browser that asked
+([SECURITY.md §9](SECURITY.md#9-sign-in-links-and-the-browser-that-asked)):
+
+| Column | What it is |
+|---|---|
+| `browser_hash` | An HMAC of a secret held in a cookie, itself derived from the session ID. Nothing about the person or the device goes into it |
+| `requested_from` | The browser and system, such as "Chrome on macOS", shown to whoever opens the link elsewhere so they can tell whether it was them. Picked from a fixed list; the User-Agent itself is not stored |
+
+**No IP address and no location**, though either would make that page more convincing: an IP is
+personal data the app otherwise never stores. Both columns leave with the row in the hourly sweep,
+once the 15-minute link has lapsed.
+
+**The cookie** is `<session cookie name>_signin`: an opaque value, `HttpOnly`, `SameSite=Lax`, 15 minutes. It
+is strictly necessary to a sign-in the visitor asked for, so it needs no consent, but list it with the
+session cookie (§4).
+
+### Social sign-in: what a provider sends and what is kept
+
+Nothing here applies until a provider's variables are set
+([SOCIAL-SIGN-IN.md](SOCIAL-SIGN-IN.md)). Once one is, signing in with it sends the visitor's
+browser to that provider and brings back a small profile.
+
+**What is asked for.** The scopes `openid email profile` from Google, Microsoft and a generic
+OIDC issuer (unless `OIDC_SCOPES` says otherwise), and `read:user user:email` from GitHub. That is
+the least each provider offers that still yields an identifier and an email address; `read:user`
+is read-only access to the profile and nothing else on the account.
+
+**What is received.** The provider's identifier for the user, their email address and whether the
+provider vouches for it, and their display name. GitHub's answer also includes the rest of the
+public profile and the full list of the account's email addresses; one address is taken from it
+and the rest is discarded with the response.
+
+**What is kept**, in one row of `user_identities` per connected provider:
+
+| Column | What it is |
+|---|---|
+| `provider` | Which of the four it was |
+| `issuer`, `subject` | The provider's stable identifier for the user. For Microsoft the issuer includes the user's tenant ID |
+| `email` | The address the provider reported **when the identity was connected**. Shown on `/account`, matched on by nothing, and not updated afterwards |
+| `confirmed_at`, `last_used_at`, `created_at` | When it was connected and when it last signed someone in |
+
+When a provider sign-in creates the account, the same address becomes `users.email`.
+
+**What is never kept.** The display name is read and not stored. **No access token, ID token or
+refresh token is stored or logged** — each is used inside the one request that received it. The
+app holds nothing that could read from or act on the user's account at the provider, and it never
+contacts the provider about a user except while that user is signing in.
+
+**Retention.** A connected identity is a credential and is kept until its owner disconnects it on
+`/account` or the account is deleted (the row cascades). A *pending* identity — a sign-in whose
+address still had to be confirmed by email — holds a provider identifier and an address for
+someone who may never finish; the hourly sweep deletes those once the 15-minute link has lapsed.
+That path also creates the `users` row for the address before it is proven, exactly as requesting
+a magic link does.
+
+**Cookies.** `<session cookie name>_oauth` holds the state of one round trip: ten minutes, deleted
+when the provider sends the browser back. When the address has to be confirmed by email, the `_signin`
+cookie above is set as well, in password mode too. Both are strictly necessary, `HttpOnly` and
+`SameSite=Lax`. Neither needs consent; both need disclosing with the session cookie.
+
+**Email.** Connecting or disconnecting a provider sends a notice to the account's address. These
+are security notices, not marketing, and there is no opt-out.
+
+**What a fork enabling a provider must do.** The provider becomes a party to every sign-in made
+with it: it learns that the user signed in to your app, and when. So **name each enabled provider
+in your privacy notice** (§4, item 5), list the provider identifier and reported address among the
+data you hold (item 2), and add the two cookies to your cookie list (item 8). The default
+site's "nothing to consent to" posture is unchanged — a visitor who never presses a provider
+button sends nothing to any provider, and no provider script, image or font is loaded: the brand
+marks on the buttons are inline SVG.
 
 > Framework maintainer note: `ConsoleLogProvider`
 > ([`email-providers/console.ts`](../src/server/services/email-providers/console.ts))

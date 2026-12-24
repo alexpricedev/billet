@@ -1,5 +1,6 @@
 import {
   afterAll,
+  afterEach,
   beforeEach,
   describe,
   expect,
@@ -54,6 +55,7 @@ mock.module("../../services/database", () => ({
 }));
 
 import { findOrCreateUser } from "../../services/auth";
+import { verifyCsrfToken } from "../../services/csrf";
 import { db } from "../../services/database";
 import { log } from "../../services/logger";
 import { signUpWithPassword } from "../../services/passwords";
@@ -62,7 +64,14 @@ import {
   createGuestSession,
   getSessionContextFromDB,
 } from "../../services/sessions";
+import { SIGN_IN_BROWSER_COOKIE_NAME } from "../../services/sign-in-browser";
 import { authFormPost, staleCsrfToken } from "../../test-utils/auth-form";
+import {
+  disableProviders,
+  enableProviders,
+  providerForms,
+} from "../../test-utils/oauth-providers";
+import { computeHMAC } from "../../utils/crypto";
 import { login } from "./login";
 
 describe("Login Controller", () => {
@@ -107,6 +116,30 @@ describe("Login Controller", () => {
 
       expect(html).toContain("Check your email!");
       expect(html).toContain("We've sent you a magic link");
+    });
+
+    // Under the message, for when the link is opened on another device. The
+    // token has to be the code form's own, or every code would fail with a 403.
+    test("offers the code form once the link is sent, and not before", async () => {
+      const sessionId = await createGuestSession();
+      const open = async (state?: LoginState) => {
+        const request = createBunRequest(
+          "http://localhost:3000/login?next=/todos",
+          { headers: { cookie: `session_id=${sessionId}` } },
+        );
+        if (state) stateHelpers<LoginState>().setFlash(request, state);
+        return (await login.index(request)).text();
+      };
+
+      expect(await open()).not.toContain("/login/code");
+
+      const html = await open({ state: "email-sent" });
+      expect(html).toContain('action="/login/code"');
+      expect(html).toContain('name="next" value="/todos"');
+      const token = html.match(/name="_csrf" value="([^"]+)"/)?.[1] as string;
+      expect(
+        await verifyCsrfToken(sessionId, "POST", "/login/code", token),
+      ).toBe(true);
     });
 
     test("shows error message when error is provided", async () => {
@@ -231,6 +264,29 @@ describe("Login Controller", () => {
         WHERE user_id = ${(users[0] as any).id} AND type = 'magic_link'
       `;
       expect(tokens).toHaveLength(1);
+    });
+
+    test("ties the link to the browser that asked, and says what it was", async () => {
+      const formData = new FormData();
+      formData.append("email", "tied@example.com");
+      const request = await authFormPost("/login", formData);
+      request.headers.set(
+        "user-agent",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:145.0) Gecko/20100101 Firefox/145.0",
+      );
+
+      await login.create(request);
+
+      const held = findSetCookie(request, SIGN_IN_BROWSER_COOKIE_NAME)?.match(
+        /=([^;]+)/,
+      )?.[1];
+      const tokens = await db`
+        SELECT browser_hash, requested_from FROM user_tokens
+      `;
+      expect(tokens[0].browser_hash).toBe(
+        computeHMAC(`signin-browser:${held}`),
+      );
+      expect(tokens[0].requested_from).toBe("Firefox on Windows");
     });
 
     test("normalizes email to lowercase", async () => {
@@ -401,6 +457,10 @@ describe("Login Controller", () => {
       expect(response.status).toBe(303);
       const setCookie = findSetCookie(request, "flash_state");
       expect(setCookie).toContain("email-sent");
+      // ...which includes the cookie a real send leaves.
+      expect(findSetCookie(request, SIGN_IN_BROWSER_COOKIE_NAME)).toContain(
+        "Max-Age=900",
+      );
 
       // ...but creates no user and issues no magic link.
       const users =
@@ -585,7 +645,7 @@ describe("Login Controller", () => {
         findSetCookie(request, "flash_state") as string,
       );
       expect(flash).toContain("no-password");
-      expect(flash).toContain("created before password sign-in");
+      expect(flash).toContain("doesn't have a password yet");
       expect(flash).not.toContain("Invalid email or password");
       expect(findSetCookie(request, "session_id")).toBeUndefined();
     });
@@ -610,7 +670,7 @@ describe("Login Controller", () => {
       });
       const html = await (await login.index(get)).text();
 
-      expect(html).toContain("created before password sign-in");
+      expect(html).toContain("doesn't have a password yet");
       expect(html).toContain(
         'href="/forgot-password?email=linkonly%40example.com"',
       );
@@ -624,7 +684,7 @@ describe("Login Controller", () => {
       const { setFlash } = stateHelpers<LoginState>();
       setFlash(request, {
         state: "no-password",
-        error: "This account was created before password sign-in.",
+        error: "This account doesn't have a password yet.",
       });
 
       const html = await (await login.index(request)).text();
@@ -716,6 +776,10 @@ describe("Login Controller", () => {
       expect(flash).not.toContain("email-sent");
       expect(flash).toContain("Something went wrong");
       expect(flash).not.toContain(PASSWORD);
+      // A real password sign-in sends no link, so it leaves no such cookie.
+      expect(
+        findSetCookie(trapped, SIGN_IN_BROWSER_COOKIE_NAME),
+      ).toBeUndefined();
     });
 
     test("still enforces the honeypot and the rate limit", async () => {
@@ -864,6 +928,113 @@ describe("Login Controller", () => {
         if (originalMode === undefined) delete process.env.AUTH_MODE;
         else process.env.AUTH_MODE = originalMode;
       }
+    });
+  });
+
+  // Social sign-in. The preload pins every provider unset, so the first test
+  // is the default and the rest switch providers on.
+  describe("provider buttons", () => {
+    afterEach(() => {
+      disableProviders();
+      delete process.env.AUTH_MODE;
+    });
+
+    const get = (path = "/login", sessionId?: string) =>
+      createBunRequest(`http://localhost:3000${path}`, {
+        method: "GET",
+        ...(sessionId
+          ? { headers: { cookie: `session_id=${sessionId}` } }
+          : {}),
+      });
+
+    test("renders none when no provider is configured", async () => {
+      const html = await (await login.index(get())).text();
+
+      expect(html).not.toContain("/auth/oauth/");
+      expect(html).not.toContain("Continue with");
+      expect(html).not.toContain("auth-divider");
+    });
+
+    test("renders the enabled providers in the fixed order, above the form", async () => {
+      // Switched on out of order: the page's order is the feature's, not the
+      // environment's.
+      enableProviders("oidc", "github", "google");
+
+      const html = await (await login.index(get())).text();
+
+      expect(providerForms(html).map((form) => form.action)).toEqual([
+        "/auth/oauth/google",
+        "/auth/oauth/github",
+        "/auth/oauth/oidc",
+      ]);
+      expect(html).toContain("Continue with Google");
+      expect(html).toContain("Continue with GitHub");
+      expect(html).toContain("Continue with Acme SSO");
+      expect(html).not.toContain("Continue with Microsoft");
+      expect(html.indexOf("Continue with Acme SSO")).toBeLessThan(
+        html.indexOf('action="/login"'),
+      );
+    });
+
+    test("renders them in password mode too", async () => {
+      process.env.AUTH_MODE = "password";
+      enableProviders("microsoft");
+
+      const html = await (await login.index(get())).text();
+
+      expect(html).toContain("Continue with Microsoft");
+      expect(html).toContain('name="password"');
+    });
+
+    // A token is bound to one path, so the page's own token would be refused
+    // by the start route, and one provider's by another's.
+    test("mints each button a token for its own start route", async () => {
+      enableProviders("google", "github");
+      const sessionId = await createGuestSession();
+
+      const html = await (await login.index(get("/login", sessionId))).text();
+      const forms = providerForms(html);
+
+      expect(forms).toHaveLength(2);
+      for (const { action, fields } of forms) {
+        expect(
+          await verifyCsrfToken(sessionId, "POST", action, fields._csrf),
+        ).toBe(true);
+        expect(
+          await verifyCsrfToken(sessionId, "POST", "/login", fields._csrf),
+        ).toBe(false);
+      }
+      expect(
+        await verifyCsrfToken(
+          sessionId,
+          "POST",
+          "/auth/oauth/github",
+          forms[0].fields._csrf,
+        ),
+      ).toBe(false);
+    });
+
+    test("passes the destination through to every button", async () => {
+      enableProviders("google", "github");
+
+      const html = await (
+        await login.index(get("/login?next=%2Fcms%2Fsign-in"))
+      ).text();
+
+      expect(providerForms(html).map((form) => form.fields.next)).toEqual([
+        "/cms/sign-in",
+        "/cms/sign-in",
+      ]);
+    });
+
+    test("drops a destination that isn't a safe local path", async () => {
+      enableProviders("google");
+
+      const html = await (
+        await login.index(get("/login?next=https%3A%2F%2Fevil.example"))
+      ).text();
+
+      expect(providerForms(html)[0].fields).not.toHaveProperty("next");
     });
   });
 });

@@ -232,18 +232,21 @@ Never `JSON.stringify` a value for `jsonb`; the guard can't see that one, so
 
 `bunfig.toml` preloads `src/server/test-utils/test-env.ts`, which pins the whole test environment
 (`SESSION_COOKIE_NAME`, `AUTH_MODE`, `CAPTCHA_ENABLED`, `TEAMS_ENABLED`, `TRUST_PROXY`, `PORT`,
-`APP_URL`, `CRYPTO_PEPPER`, email/app names), and `src/client/test-utils/setup.ts`, which registers
-happy-dom globals and then restores Bun's native `Request`/`Response`/`FormData` — but **not**
-`fetch`: happy-dom's fetch stays installed and enforces the Same-Origin Policy, so a test that
-needs real network must use `Bun.fetch`.
+`APP_URL`, `CRYPTO_PEPPER`, email/app names — and every social sign-in provider variable, pinned
+*unset*, because a provider exists when its variables do), and
+`src/client/test-utils/setup.ts`, which registers happy-dom globals and then restores Bun's native
+`Request`/`Response`/`FormData` — but **not** `fetch`: happy-dom's fetch stays installed and
+enforces the Same-Origin Policy, so a test that needs real network must use `Bun.fetch`.
 
 A preload is the only place early enough: imports are hoisted above a file's body, so values
 captured at import time (`SESSION_COOKIE_NAME` in `services/sessions.ts`, `CRYPTO_PEPPER` in
 `utils/crypto.ts`) are already read before a test's first line runs. `.env.test` carries
 `DATABASE_URL` and nothing else — anything else you put there is overridden. Tests that exercise
-password mode, the captcha, or teams set the variable per case, at runtime.
+password mode, the captcha, teams, or a sign-in provider set the variable per case, at runtime.
+The provider list is spelled out in the preload rather than imported, and `providers.test.ts`
+fails if it falls behind `PROVIDER_ENV`.
 
-### Auth is one mode or the other, never both
+### Auth is one credential mode, plus optional providers
 
 `AUTH_MODE` (`src/server/services/auth-mode.ts`) is `magic-link` (default) or `password`. The two
 are mutually exclusive on purpose. `/forgot-password`, `/reset-password`, `/account/password`,
@@ -255,10 +258,58 @@ answers. `/login`, `/signup`, and `/account` exist in both modes and branch on
 `authMode()` reads `process.env` on every call so tests can flip it mid-file; an invalid value is
 fatal at boot in `validateEnv()`.
 
+Social sign-in (Google, Microsoft, GitHub, one generic OIDC issuer) sits alongside either mode and
+is not a third one. A provider exists when all of its env vars are set — `enabledProviders()` in
+`services/oauth/providers.ts`, read per call like `authMode()` — and half a set is fatal at boot.
+With none set, the four `/auth/oauth` routes 404 the same way. `runbooks/SOCIAL-SIGN-IN.md` has
+the setup.
+
+Which account a provider's identity belongs to is decided in `services/identities.ts` and nowhere
+else; the controller only moves the browser, sends mail and issues the session. The invariants
+there that look like detail and aren't: an identity is found by `(issuer, subject)` and **never by
+email** — the email only picks which account a *new* identity is offered to. A pending row
+(`confirmed_at IS NULL`) signs nobody in, so every read of `user_identities` filters on it.
+Connecting (rule B) is refused while the account's address is unproven, which keeps one
+invariant: an account holding a confirmed identity has a proven address — so the password reset,
+verify and magic-link paths, which never touch identities, don't need to. Proving the address of
+an account nobody had proven through a provider (`email_verified_at IS NULL`) still clears its
+password, its sessions **and** its confirmed identities. When the provider doesn't vouch for the email, the emailed `identity_link` token
+is tied to the one pending row written with it (a new attempt deletes the old row and spends the
+old tokens, and any `identity_code` one became) and to the browser that started it (below). An address is sent at most three of those per token lifetime, counted in `user_tokens`
+spent or not, and at the limit nothing is written. The keep-a-way-in rule for disconnect lives
+inside the `DELETE`; the hidden button is cosmetic. `runbooks/SECURITY.md` §8 has the attack each
+one answers.
+
 Every emailed link renders a confirm step on `GET` and spends its token on `POST` — mail security
 scanners fetch each link they deliver, and a `GET` that redeemed would burn the token before the
 recipient clicked. `runbooks/EMAIL.md` has the rule and the reason `/auth/callback` is CSRF-checked
 while `/auth/verify` deliberately isn't.
+
+The two that sign in (`magic_link`, `identity_link`) are only worth a session in the browser that
+asked, known by the `_signin` cookie (`services/sign-in-browser.ts`). In any other, the `POST` spends
+the link and shows a six-digit code to enter in the first browser at `/login/code`. Don't add a "sign
+in here instead": opening a stranger's link would then sign you in to the stranger's account. Every
+answer that says "check your email" sets that cookie, whether or not anything was sent. A test that
+redeems a link has to send the cookie the request for it left. `runbooks/SECURITY.md` §9 has the
+reasoning, and the phishing risk it accepts.
+
+**`/auth/oauth/:provider/callback` is a `GET` that acts, and that is not the bug it looks like.**
+The rule above is about links that pass through an inbox. This URL is never mailed, and it can't
+be replayed: it needs the state cookie the start `POST` set in this browser, which is deleted on
+first use, and a code that is single-use and bound to the PKCE verifier in that cookie. The state
+check is the CSRF check. Don't add a confirm step to it. `/auth/oauth/confirm` *is* an emailed
+link and has one.
+
+**The ID token's signature is not verified, on purpose.** OpenID Connect Core §3.1.3.7 lets TLS
+stand in for the signature when the token comes straight from the token endpoint, which is the
+only way `services/oauth/oidc.ts` ever receives one — and is why there is no JOSE dependency and
+no JWKS fetch. The other half of that bargain: `decodeIdToken` must never be given a token that
+arrived any other way (a browser, a query string, a form post, a header). Don't "harden" it into a
+package, and don't export it.
+
+Both provider clients take a `fetch` implementation, the way the Resend provider does, and for
+the same reason: tests pass `test-utils/fake-fetch.ts`, because the happy-dom preload's fetch
+would refuse the call.
 
 ### Two role axes, and they must never merge
 
@@ -448,9 +499,9 @@ Detail lives in skills so it loads only when it's relevant:
 ## Runbooks
 
 `runbooks/` holds the operational standards this project is held to — `SECURITY.md`, `PRIVACY.md`,
-`ACCESSIBILITY.md`, `SEO.md`, `EMAIL.md`, `CI.md`, `TEAMS.md`, `FIXTURES.md`, `RELEASE.md`. Read the relevant one
-before changing headers, cookies, metadata, email delivery, anything on the team surface, or
-cutting a release.
+`ACCESSIBILITY.md`, `SEO.md`, `EMAIL.md`, `CI.md`, `TEAMS.md`, `SOCIAL-SIGN-IN.md`, `FIXTURES.md`,
+`RELEASE.md`. Read the relevant one before changing headers, cookies, metadata, email delivery,
+anything on the team or social sign-in surface, or cutting a release.
 
 `HEADLESS.md` is the one that is not a standard: it is a recipe for forking this project into a
 JSON API behind a React SPA, deleting the server-rendered layer. Nothing in it is implemented.

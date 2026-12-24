@@ -3,9 +3,18 @@ import { Flash } from "../components/flash";
 import { FormField } from "../components/form-field";
 import { Layout } from "../components/layouts";
 import { PageHeader } from "../components/page-header";
+import {
+  type ProviderChoice,
+  ProviderMark,
+  providerDisconnectPath,
+  providerStartPath,
+} from "../components/provider-buttons";
+import { toneForMessage } from "../components/tone";
 import type { AuthMode } from "../services/auth-mode";
+import type { Identity } from "../services/identities";
 import { MIN_PASSWORD_LENGTH } from "../services/passwords";
 import type { User } from "../services/users";
+import type { FlashMessage } from "../utils/flash";
 
 export interface AccountState {
   state?:
@@ -29,9 +38,22 @@ export interface AccountProps {
   // nav — neither is /admin — so this is how a member finds it.
   team?: { name: string; canManage: boolean } | null;
   state?: AccountState;
+  // The cross-page "message" flash, not this page's own state: a provider was
+  // connected or disconnected, or an attempt to was turned away.
+  message?: FlashMessage;
   csrfToken?: string;
   resendCsrfToken?: string;
   passwordCsrfToken?: string;
+  // The enabled social sign-in providers, in button order, each with a token
+  // for its start route. Empty — the default — when none is configured, and
+  // then there is no "Sign-in methods" section at all.
+  providers?: ProviderChoice[];
+  // Every provider identity connected to the account. One whose provider this
+  // deployment no longer enables is neither listed nor counted as a way in,
+  // as in `disconnectIdentity`: it signs nobody in.
+  identities?: Pick<Identity, "provider" | "email">[];
+  // A token per connected provider, bound to its disconnect path.
+  disconnectCsrfTokens?: Partial<Record<ProviderChoice["key"], string>>;
 }
 
 const formatDate = (date: Date): string =>
@@ -41,15 +63,125 @@ const formatDate = (date: Date): string =>
     day: "numeric",
   });
 
+type SignInMethodsProps = Required<
+  Pick<
+    AccountProps,
+    "mode" | "hasPassword" | "providers" | "identities" | "disconnectCsrfTokens"
+  >
+> & {
+  // Connecting needs a proven address — the rule is in `resolveIdentity`, and
+  // hiding the Connect buttons here is cosmetic.
+  addressProven: boolean;
+};
+
+/**
+ * Each enabled provider as connected or not, with the one action that fits.
+ * Nothing at all when no provider is enabled.
+ *
+ * Tier 1 throughout: Connect posts to the provider's start route with
+ * `intent=connect`, Disconnect to its own route, and both come back here with
+ * a flash.
+ */
+const SignInMethods = ({
+  mode,
+  hasPassword,
+  providers,
+  identities,
+  disconnectCsrfTokens,
+  addressProven,
+}: SignInMethodsProps) => {
+  if (providers.length === 0) return null;
+
+  // Disconnecting must leave a way in. In magic-link mode the email always is
+  // one; in password mode it takes a password or another connected identity.
+  // This only decides what to draw — the rule itself is the WHERE of the
+  // DELETE in `disconnectIdentity`, which a hand-made POST still meets.
+  const usable = identities.filter(({ provider }) =>
+    providers.some((choice) => choice.key === provider),
+  );
+  const lastWayIn = mode === "password" && !hasPassword && usable.length <= 1;
+
+  return (
+    <section className="account-section card">
+      <h2>Sign-in methods</h2>
+      <p className="text-tertiary">
+        {addressProven
+          ? "Connect a provider to sign in to this account with it."
+          : "Confirm your email address above to connect a provider."}
+      </p>
+
+      <ul className="sign-in-methods">
+        {providers.map(({ key, label, csrfToken: startCsrfToken }) => {
+          const identity = identities.find(
+            (candidate) => candidate.provider === key,
+          );
+
+          return (
+            <li className="sign-in-method" key={key}>
+              <ProviderMark provider={key} />
+              <div className="sign-in-method-body">
+                <span className="sign-in-method-name">{label}</span>
+                <span className="sign-in-method-status">
+                  {!identity
+                    ? "Not connected"
+                    : identity.email
+                      ? `Connected as ${identity.email}`
+                      : "Connected"}
+                </span>
+              </div>
+
+              {!identity ? (
+                addressProven && (
+                  <form method="POST" action={providerStartPath(key)}>
+                    <CsrfField token={startCsrfToken} />
+                    <input type="hidden" name="intent" value="connect" />
+                    {/* The rows all say "Connect"; the label says which. */}
+                    <button
+                      type="submit"
+                      className="btn-secondary"
+                      aria-label={`Connect ${label}`}
+                    >
+                      Connect
+                    </button>
+                  </form>
+                )
+              ) : lastWayIn ? (
+                <p className="sign-in-method-note">
+                  Set a password before disconnecting {label}.
+                </p>
+              ) : (
+                <form method="POST" action={providerDisconnectPath(key)}>
+                  <CsrfField token={disconnectCsrfTokens[key] ?? null} />
+                  <button
+                    type="submit"
+                    className="btn-secondary"
+                    aria-label={`Disconnect ${label}`}
+                  >
+                    Disconnect
+                  </button>
+                </form>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+};
+
 export const Account = ({
   mode,
   user,
   hasPassword,
   team,
   state,
+  message,
   csrfToken,
   resendCsrfToken,
   passwordCsrfToken,
+  providers = [],
+  identities = [],
+  disconnectCsrfTokens = {},
 }: AccountProps) => (
   <Layout
     title="Account - Billet"
@@ -61,6 +193,10 @@ export const Account = ({
     noindex
   >
     <PageHeader title="Account" />
+
+    {message && (
+      <Flash tone={toneForMessage(message.type)} title={message.text} />
+    )}
 
     {state?.state === "verified" && (
       <Flash tone="success" title="Your email address is confirmed." />
@@ -126,7 +262,7 @@ export const Account = ({
         <p className="text-tertiary">
           {hasPassword
             ? "Changing your password signs you out of every other device."
-            : "This account was created before password sign-in and doesn't have one yet. Set a password to sign in with it from now on. Like a change, it signs you out of every other device."}
+            : "This account doesn't have a password yet. Set one to sign in with it from now on. Like a change, it signs you out of every other device."}
         </p>
 
         <form method="POST" action="/account/password">
@@ -165,6 +301,15 @@ export const Account = ({
         </form>
       </section>
     )}
+
+    <SignInMethods
+      mode={mode}
+      hasPassword={hasPassword}
+      providers={providers}
+      identities={identities}
+      disconnectCsrfTokens={disconnectCsrfTokens}
+      addressProven={user.email_verified_at != null}
+    />
 
     {team && (
       <section className="account-section card">

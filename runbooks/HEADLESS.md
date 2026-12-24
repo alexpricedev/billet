@@ -93,6 +93,10 @@ this codebase and must be carried across, not reimplemented:
   before the recipient clicked. `runbooks/EMAIL.md` has the full reasoning and it does not
   change in a headless fork — the confirm step becomes a page in the SPA, and the POST it
   makes is the redemption.
+- The browser a link belongs to (`services/sign-in-browser.ts`). `POST /api/auth/login` sets
+  the cookie; the redemption passes `signInBrowserHash(req)` to `verifyMagicLink` and has to
+  handle its third answer, a code for the SPA to show. Entering that code is one more
+  endpoint, over `redeemSignInCode`. `runbooks/SECURITY.md` §9 has why.
 - `readPassword` from `controllers/auth/form-guard.ts`. Under JSON this matters less —
   `readFormValues`' trimming is what it exists to avoid — but the rule it encodes
   (whitespace is part of a password, never normalise one) applies to `readJsonBody` output
@@ -202,7 +206,8 @@ The SPA needs endpoints that set and clear the cookie. These are new controllers
 | Endpoint | Does |
 |---|---|
 | `POST /api/auth/login` | magic-link mode: issue and email the link, answer `202` with no body. password mode: verify, `setSessionCookie`, answer the user |
-| `POST /api/auth/verify` | spend a magic-link token, `setSessionCookie`, answer the user. **Not** Origin-checked — see below |
+| `POST /api/auth/verify` | spend a magic-link token, `setSessionCookie`, answer the user — or, in a browser that didn't ask for it, answer the code. **Not** Origin-checked — see below |
+| `POST /api/auth/code` | spend that code in the browser that did ask, `setSessionCookie`, answer the user |
 | `POST /api/auth/logout` | revoke the session row, `clearSessionCookie` |
 | `GET /api/auth/me` | the current `SessionContext`, or `401`. The SPA's boot call |
 

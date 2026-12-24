@@ -4,6 +4,11 @@ import { CsrfField } from "../components/csrf-field";
 import { Flash } from "../components/flash";
 import { FormField } from "../components/form-field";
 import { Honeypot } from "../components/honeypot";
+import {
+  ProviderButtons,
+  type ProviderChoice,
+} from "../components/provider-buttons";
+import { SignInCodeForm } from "../components/sign-in-code-form";
 import type { AuthMode } from "../services/auth-mode";
 import type { CaptchaChallenge } from "../services/captcha";
 import { MIN_PASSWORD_LENGTH } from "../services/passwords";
@@ -21,8 +26,14 @@ export interface SignupProps {
   // for. Null when no session could be made: the form still renders, and the
   // post it produces fails the check, which is the right answer.
   csrfToken?: string | null;
+  // The same for the code form, which posts to /login/code. Only the
+  // "email-sent" state draws it.
+  codeCsrfToken?: string | null;
   state?: SignupState;
   challenge?: CaptchaChallenge | null;
+  // The enabled social sign-in providers, in button order. Empty — the default
+  // — when none is configured, and then the page is exactly what it was.
+  providers?: ProviderChoice[];
   /**
    * Where to go once the account exists, already validated by the controller.
    * In the body rather than the action URL, so it stays out of the Referer
@@ -34,8 +45,10 @@ export interface SignupProps {
 export const Signup = ({
   mode,
   csrfToken,
+  codeCsrfToken,
   state,
   challenge,
+  providers = [],
   next,
 }: SignupProps) => {
   const password = mode === "password";
@@ -66,53 +79,61 @@ export const Signup = ({
       }
     >
       {state?.state === "email-sent" ? (
-        <Flash
-          tone="success"
-          title="Check your email!"
-          detail="We've sent you a link to finish setting up your account."
-        />
+        <>
+          <Flash
+            tone="success"
+            title="Check your email!"
+            detail="We've sent you a link to finish setting up your account."
+          />
+          <SignInCodeForm csrfToken={codeCsrfToken} next={next} />
+        </>
       ) : (
-        <form method="POST" action="/signup">
-          <CsrfField token={csrfToken} />
-          {next && <input type="hidden" name="next" value={next} />}
-          {state?.state === "validation-error" && state.error && (
-            <Flash tone="danger" title={state.error} />
-          )}
+        <>
+          <ProviderButtons providers={providers} next={next} />
+          {providers.length > 0 && <p className="auth-divider">or</p>}
 
-          <FormField label="Email address" id="email">
-            <input
-              id="email"
-              name="email"
-              type="email"
-              autoComplete="email"
-              required
-              placeholder="Enter your email"
-              defaultValue={state?.email}
-            />
-          </FormField>
+          <form method="POST" action="/signup">
+            <CsrfField token={csrfToken} />
+            {next && <input type="hidden" name="next" value={next} />}
+            {state?.state === "validation-error" && state.error && (
+              <Flash tone="danger" title={state.error} />
+            )}
 
-          {password && (
-            <FormField label="Password" id="password">
+            <FormField label="Email address" id="email">
               <input
-                id="password"
-                name="password"
-                type="password"
-                autoComplete="new-password"
+                id="email"
+                name="email"
+                type="email"
+                autoComplete="email"
                 required
-                minLength={MIN_PASSWORD_LENGTH}
-                placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
+                placeholder="Enter your email"
+                defaultValue={state?.email}
               />
             </FormField>
-          )}
 
-          <Honeypot />
+            {password && (
+              <FormField label="Password" id="password">
+                <input
+                  id="password"
+                  name="password"
+                  type="password"
+                  autoComplete="new-password"
+                  required
+                  minLength={MIN_PASSWORD_LENGTH}
+                  placeholder={`At least ${MIN_PASSWORD_LENGTH} characters`}
+                />
+              </FormField>
+            )}
 
-          <CaptchaWidget challenge={challenge} />
+            <Honeypot />
 
-          <button type="submit" className="login-submit btn-primary">
-            {password ? "Create account" : "Send sign-up link"}
-          </button>
-        </form>
+            <CaptchaWidget challenge={challenge} />
+
+            <button type="submit" className="login-submit btn-primary">
+              {password ? "Create account" : "Send sign-up link"}
+            </button>
+          </form>
+        </>
       )}
     </AuthPage>
   );
