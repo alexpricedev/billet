@@ -18,7 +18,9 @@
       "Bash(bun dedupe --check)",
       "Bash(bun pm licenses:*)",
       "Bash(bun outdated)",
-      "Bash(bun run ws *)"
+      "Bash(bun run ws list)",
+      "Bash(bun run ws create *)",
+      "Bash(bun run ws provision)"
     ]
   },
   "hooks": {

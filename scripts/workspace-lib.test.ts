@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   databaseName,
   envValue,
+  isWorkerDatabase,
   PORT_MAX,
   PORT_MIN,
   parseWorktreeList,
@@ -9,6 +10,7 @@ import {
   preferredPort,
   resolveWorktreeDir,
   setEnvValue,
+  slugFault,
   slugify,
   withDatabase,
 } from "./workspace-lib";
@@ -21,6 +23,29 @@ describe("slugify", () => {
 
   test("returns empty for a name with nothing usable", () => {
     expect(slugify("!!!")).toBe("");
+  });
+});
+
+describe("database names", () => {
+  test("refuses a slug whose databases would be another worktree's", () => {
+    for (const slug of ["", "test", "foo-test", "foo-w2", "w2"]) {
+      expect(slugFault("billet", slug)).toBeDefined();
+    }
+    for (const slug of ["foo", "latest", "test-runner", "foo-widget"]) {
+      expect(slugFault("billet", slug)).toBeUndefined();
+    }
+  });
+
+  test("refuses a slug Postgres would cut short", () => {
+    const longest = "a".repeat(63 - "billet--test-w999".length);
+    expect(slugFault("billet", longest)).toBeUndefined();
+    expect(slugFault("billet", `${longest}a`)).toBeDefined();
+  });
+
+  test("a worker database is the parent plus -wN, not another worktree", () => {
+    expect(isWorkerDatabase("billet-login-w2", "billet-login")).toBe(true);
+    expect(isWorkerDatabase("billet-login-widget", "billet-login")).toBe(false);
+    expect(isWorkerDatabase("billet-login", "billet-login")).toBe(false);
   });
 });
 

@@ -22,6 +22,31 @@ export const slugify = (name: string): string =>
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
 
+// Postgres cuts a longer identifier short without an error.
+const MAX_DATABASE_NAME = 63;
+
+/**
+ * Why a worktree can't have this slug, or undefined when it can.
+ *
+ * Its databases are `<base>-<slug>`, `<base>-<slug>-test` and that one's `-wN`
+ * children. A slug that ends like one of those names another worktree's
+ * database, and one too long has its own suffixes cut off, which leaves the dev
+ * and test databases the same one.
+ */
+export const slugFault = (base: string, slug: string): string | undefined => {
+  if (!slug) return "it has no usable characters";
+  if (/(?:^|-)(?:test|w\d+)$/.test(slug)) {
+    return "a name ending in test, or in w and a number, is how another worktree's test databases are named";
+  }
+  const room = MAX_DATABASE_NAME - `${base}--test-w999`.length;
+  if (slug.length > room) return `it is longer than ${room} characters`;
+  return undefined;
+};
+
+/** Whether `name` is a parallel-test child of `parent`: the same name plus `-wN`. */
+export const isWorkerDatabase = (name: string, parent: string): boolean =>
+  name.startsWith(parent) && /^-w\d+$/.test(name.slice(parent.length));
+
 // ---------------------------------------------------------------------------
 // Env files
 // ---------------------------------------------------------------------------

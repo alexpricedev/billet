@@ -33,12 +33,14 @@ import { SQL } from "bun";
 import {
   databaseName,
   envValue,
+  isWorkerDatabase,
   PORT_MAX,
   PORT_MIN,
   parseWorktreeList,
   pickPort,
   resolveWorktreeDir,
   setEnvValue,
+  slugFault,
   slugify,
   type Worktree,
   withDatabase,
@@ -247,6 +249,11 @@ const workspaceAt = (cwd: string, name?: string): Workspace | undefined => {
   return { root, dir, name: chosen, slug };
 };
 
+const assertSlug = (base: string, slug: string, name: string): void => {
+  const fault = slugFault(base, slug);
+  if (fault) throw new Error(`can't use the worktree name "${name}": ${fault}`);
+};
+
 // ---------------------------------------------------------------------------
 // provision
 // ---------------------------------------------------------------------------
@@ -274,6 +281,7 @@ async function provision(cwd: string, name?: string): Promise<void> {
   }
 
   const base = databaseName(rootDevUrl);
+  assertSlug(base, slug, workspace.name);
   const devDb = `${base}-${slug}`;
   const testDb = `${base}-${slug}-test`;
 
@@ -318,13 +326,22 @@ async function provision(cwd: string, name?: string): Promise<void> {
 // destroy
 // ---------------------------------------------------------------------------
 
-async function destroy(cwd: string, name?: string): Promise<void> {
+/**
+ * Work out which databases are this worktree's, returning the step that drops
+ * them. Two steps because the names are in the worktree's env files, which
+ * `remove` deletes before it drops anything.
+ */
+async function planDestroy(
+  cwd: string,
+  name?: string,
+): Promise<() => Promise<void>> {
+  const nothing = async (): Promise<void> => {};
   const workspace = workspaceAt(cwd, name);
   if (!workspace) {
     log(
       "workspace: this is the root checkout — its databases are never dropped from here.",
     );
-    return;
+    return nothing;
   }
   const { dir, slug } = workspace;
 
@@ -352,9 +369,22 @@ async function destroy(cwd: string, name?: string): Promise<void> {
     );
     return false;
   });
-  if (owned.length === 0) return;
+  if (owned.length === 0) return nothing;
 
-  log(`workspace: tearing down "${workspace.name}"`);
+  return () =>
+    dropOwned(
+      workspace.name,
+      devUrl,
+      owned.map((target) => target.name),
+    );
+}
+
+async function dropOwned(
+  workspace: string,
+  devUrl: string,
+  owned: string[],
+): Promise<void> {
+  log(`workspace: tearing down "${workspace}"`);
   const admin = maintenance(devUrl);
   try {
     // The parallel test runner gives each worker its own database — the base
@@ -364,18 +394,28 @@ async function destroy(cwd: string, name?: string): Promise<void> {
     // of a name that already passed the ownership guard above, so they inherit
     // it: nothing is dropped here that wasn't already this worktree's to drop.
     const names: string[] = [];
-    for (const { name } of owned) {
+    for (const name of owned) {
       names.push(name);
       const workers =
         await admin`SELECT datname FROM pg_database WHERE datname LIKE ${`${name}-w%`}`;
-      for (const row of workers as { datname: string }[])
-        names.push(row.datname);
+      // LIKE is only the first cut: it also matches the databases of a worktree
+      // called `<this one>-widget`.
+      for (const { datname } of workers as { datname: string }[])
+        if (isWorkerDatabase(datname, name)) names.push(datname);
     }
     for (const name of names) await dropDatabase(admin, name);
+  } catch (error) {
+    // After `remove` the env files that named these are gone, so say which.
+    throw new Error(
+      `couldn't drop every database of "${workspace}" — drop what is left of ${owned.join(", ")} and their -wN children by hand: ${error instanceof Error ? error.message : String(error)}`,
+    );
   } finally {
     await admin.end();
   }
 }
+
+const destroy = async (cwd: string, name?: string): Promise<void> =>
+  (await planDestroy(cwd, name))();
 
 // ---------------------------------------------------------------------------
 // create
@@ -397,11 +437,13 @@ async function create(
   base?: string,
 ): Promise<string> {
   const slug = slugify(name);
-  if (!slug)
-    throw new Error(`worktree name "${name}" has no usable characters`);
-
   const root = repoRoot(cwd);
   const rootDev = await readEnv(join(root, DEV_ENV));
+  assertSlug(
+    databaseName(envValue(rootDev, "DATABASE_URL") ?? "postgres:///"),
+    slug,
+    name,
+  );
   const dir = join(
     resolveWorktreeDir(envValue(rootDev, "WORKTREE_DIR"), root),
     slug,
@@ -473,12 +515,26 @@ const findWorktree = (root: string, target: string): Worktree => {
 
 /**
  * Only work that exists nowhere else blocks removal. The branch is kept, so
- * commits on it survive; uncommitted changes, and commits on a detached HEAD
+ * commits on it survive; uncommitted changes, `bun run wip` snapshots (their
+ * ref is the worktree's own and goes with it), and commits on a detached HEAD
  * that no branch or remote reaches, do not.
  */
 const unsavedWork = (tree: Worktree): string | undefined => {
   const status = git(["status", "--porcelain"], tree.path);
   if (status) return `uncommitted changes:\n${status}`;
+  // The ref decides, not its reflog: git expires reflog entries, and the newest
+  // snapshot outlives them.
+  const wip = run(
+    ["git", "rev-parse", "--verify", "--short", "refs/worktree/wip"],
+    tree.path,
+  );
+  if (wip.ok) {
+    const history = run(
+      ["git", "reflog", "refs/worktree/wip", "--format=%h  %gs"],
+      tree.path,
+    );
+    return `bun run wip snapshots:\n${history.out || wip.out}`;
+  }
   if (!tree.branch) {
     const orphaned = git(
       ["rev-list", "--oneline", "HEAD", "--not", "--branches", "--remotes"],
@@ -502,16 +558,19 @@ async function remove(
     const unsaved = unsavedWork(tree);
     if (unsaved) {
       throw new Error(
-        `refusing to remove ${tree.path} — ${unsaved}\nCommit it, or pass --force to discard it.`,
+        `refusing to remove ${tree.path} — ${unsaved}\nCommit it (restore a snapshot first), or pass --force to discard it.`,
       );
     }
   }
 
   // Named from the folder, not the caller's environment: a WORKSPACE_NAME or
   // CONDUCTOR_WORKSPACE_NAME set in this shell belongs to some other worktree.
-  await destroy(tree.path, basename(tree.path));
+  const drop = await planDestroy(tree.path, basename(tree.path));
+  // Git first: it can still refuse (a locked worktree), and one that stays
+  // needs its databases.
   git(["worktree", "remove", ...(force ? ["--force"] : []), tree.path], root);
   log(`workspace: removed ${tree.path}`);
+  await drop();
   if (tree.branch)
     log(
       `  branch ${tree.branch} kept — delete it with git branch -D when you're done with it`,
