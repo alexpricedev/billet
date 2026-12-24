@@ -7,6 +7,79 @@ after a merge is documented here under **Breaking changes**.
 Versions follow [semantic versioning](https://semver.org/): a major bump means a fork needs to
 change its own code after merging.
 
+## 9.0.0
+
+Two changes to how people sign in. A fork can now offer "Continue with Google", Microsoft, GitHub and
+one generic OpenID Connect issuer of its own (Okta, Auth0, Keycloak, a customer's identity provider),
+beside either `AUTH_MODE`. Each is off until its environment variables are set, and no dependency was
+added (#178).
+
+The other change reaches every fork in magic-link mode, whether or not it uses a provider. **A sign-in
+link now only signs in the browser that asked for it.** Opened anywhere else, it used to leave you
+signed in on the wrong device. Now it shows a six-digit code to type into the first browser, under
+"Check your email" or at `/login/code`. The code lasts as long as the link had left, works once, and
+dies after five wrong tries (#181).
+
+**Two migrations run on the next boot, and a fork that calls or tests the sign-in functions has code
+to change.** `010` creates `user_identities`. `011` adds three columns to `user_tokens` and backfills
+nothing, so a link sent before the upgrade keeps working in any browser until it expires.
+
+Google, GitHub and the generic client (against Keycloak) have been run for real. **Microsoft has not**:
+only tests with fake responses cover it. `runbooks/SOCIAL-SIGN-IN.md` §5 lists what to check before
+launching with it.
+
+### Breaking changes
+
+- **A magic link opened in another browser no longer signs that browser in.** There is no setting to
+  bring the old behaviour back. Any help text or email copy of yours that tells people to open the link
+  on any device needs to mention the code. `runbooks/SECURITY.md` §9 has the reasoning, and the
+  phishing risk a code carries.
+- **`verifyMagicLink` takes the browser's hash as its second argument**, where the previous session id
+  used to be: `verifyMagicLink(token, browserHash, previousSessionId?)`. Both are strings, so an old
+  call can still pass the type check on its arguments while meaning something else. Pass
+  `signInBrowserHash(req)` from `src/server/services/sign-in-browser.ts`. The result can now also be a
+  code instead of a session.
+- **`createMagicLink(email, browser)` takes the requesting browser.** Pass `rememberSignInBrowser(req)`,
+  from the same file: it also sets the cookie, and without that the link never signs that browser in.
+- **`createUserToken` and `consumeUserToken` no longer accept `magic_link`.** Use `createSignInLink` and
+  `spendSignInLink`.
+- **A test that redeems a magic link has to send the cookie** the request for it left. Without it the
+  test gets the code page.
+- **There is a new strictly necessary cookie**, `<session cookie name>_signin`, which lasts 15 minutes.
+  Add it to your cookie list. A fork that turns a provider on should also name it in its privacy notice
+  (`runbooks/PRIVACY.md` §7).
+
+### Added
+
+- **Sign-in with Google, Microsoft, GitHub and one OpenID Connect issuer**, configured by env. The
+  variables are in `.env.example`, and `runbooks/SOCIAL-SIGN-IN.md` walks through each console and a
+  checklist to run against your own registrations. Setting only some of a provider's variables stops
+  the server at boot. With none set there are no buttons and the `/auth/oauth` routes 404.
+- **Rules for which account a provider may join**, all in `src/server/services/identities.ts`. An
+  identity is found by the provider's `(issuer, subject)`, never by email. It joins an account with the
+  same address only when the provider vouches for that address, and otherwise an emailed link proves it
+  first. An account whose address nobody had proven loses its password, sessions and connected
+  providers when the owner proves it, so signing up at a stranger's address and waiting for them gets
+  an attacker nothing. `runbooks/SECURITY.md` §8 has the threat model.
+- **"Sign-in methods" on `/account`**, to connect and disconnect providers. The account's address is
+  emailed each time, and the last way in can't be removed.
+- **`/login/code`**, where a code is entered. It has its own rate limit, so wrong codes don't use up
+  the tries needed to ask for a new link.
+
+### Changed
+
+- **An account with no password is told "This account doesn't have a password yet."** when someone tries
+  one in password mode. The old wording assumed the account predated password sign-in, and it may now
+  have come from a provider.
+- **The test preload unsets every provider variable**, and the browser smoke test blanks them for the
+  server it starts, so real keys in `.env` don't reach either suite.
+- **`runbooks/SECURITY.md`'s "Deliberately not implemented" section is now §10.**
+
+### Fixed
+
+- **Banners have full padding on the right where the dismiss button doesn't show**, as on the sign-in
+  pages, which load no script. The text used to run almost to the border.
+
 ## 8.0.1
 
 `bun run ws remove` could delete things that weren't its own. Removing a worktree called `login` also
