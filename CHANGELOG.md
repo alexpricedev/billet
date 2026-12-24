@@ -7,6 +7,72 @@ after a merge is documented here under **Breaking changes**.
 Versions follow [semantic versioning](https://semver.org/): a major bump means a fork needs to
 change its own code after merging.
 
+## 8.0.0
+
+Billet now requires Bun 1.5, and hands it work that Billet or another package used to do. `bun check`
+replaces `tsc`, so the `typescript` package is gone. The SQL guard was written around driver bugs
+that 1.5 fixed, so it now blocks only the binding Bun still gets wrong, and covers transactions
+without being asked. Production compresses each client bundle once at boot, where it used to compress
+the same bytes again on every request. And `bun run start` refuses to run code built from strings
+(#185).
+
+**No migration, but every fork has to move to Bun 1.5.0**, on developers' machines (`bun upgrade`) and
+on the host. Read the rest of the list below before merging: two of the items only show up in a
+running app.
+
+### Breaking changes
+
+- **Bun 1.5.0 is the minimum.** `.bun-version`, `engines.bun` and `@types/bun` moved together, and CI
+  follows `.bun-version`. Production may not: a Dockerfile or a host setting with its own copy of the
+  version keeps running the old Bun while CI passes on the new one. Older versions of Bun ignore the
+  new flag in `start` without a word, so that protection would be missing too. `runbooks/CI.md` §1c
+  shows how to make production read the same file.
+- **`eval` and `new Function` throw in production.** `bun run start` passes
+  `--disallow-code-generation-from-strings`, which covers dependencies as well as your own code. Some
+  template engines and schema validators compile code from strings, and they will work in development
+  and throw an `EvalError` in production. A fork that needs one drops the flag from `start`. A host
+  with its own start command doesn't get the protection until it adds the flag.
+- **An array bound as text inside a transaction now throws.** The guard used to stop at `db.begin`, so
+  a query in there could store `["a", "b"]` as the string `a,b`. It now throws at the call site, as it
+  already did outside one. Write `= ANY(${ids})`, `${tags}::text[]`, or `jsonbValue(values)` for a
+  `jsonb` column.
+- **CSS is compiled for newer browsers.** Bun 1.5's defaults are Chrome and Edge 111, Firefox 114 and
+  Safari 16.4, so the built stylesheet no longer carries prefixed fallbacks for anything older. A
+  fork that supports older browsers adds `--css-target` in `scripts/build-assets.ts`.
+- **The `typescript` package is gone**, and `bun run typecheck` runs `bun check`. A fork that runs
+  `tsc` or imports `typescript` itself adds it back with `bun add -d typescript`.
+- **Three function signatures changed**, for a fork that calls them directly.
+  `handleAssetRequest(req, url)` takes the request first, because it now picks the encoding.
+  `bindingFault` and `assertSafeBindings` take the SQL around the parameter as well as the value.
+- **A production server serves the bundles it booted with.** Rebuilding `dist/assets` under a running
+  server changes nothing until it restarts.
+
+### Changed
+
+- **The SQL guard blocks less.** Bun 1.5 binds arrays correctly in `ANY(…)`, `ALL(…)` and before an
+  array cast, and writes a plain object as JSON, so all of those now pass. An array anywhere else
+  still throws, because Bun still joins it into `"a,b"` where Postgres expects text, with no error.
+  The guard also accepts `jsonbValue([...])`, which it used to reject. `.claude/rules/database.md`
+  has what it catches and what it can't.
+- **Fingerprinted bundles are compressed once, at boot.** `initAssets()` keeps each one in memory at
+  Brotli 11 and gzip 9, so they are smaller as well as cheaper to serve. The uncompressed response now
+  sends `Vary: Accept-Encoding` too, or a shared cache that stored it first would hand it to everyone.
+- **`runbooks/CI.md` §1c** covers keeping production on the Bun version CI tests, with the Dockerfile
+  check and the Kamal setting (#186).
+
+### Deprecated
+
+- **`textArrayLiteral`** in `src/server/utils/sql.ts`. It still works. Write `${tags}::text[]`.
+
+### Fixed
+
+- **Routine connection recycling is recognised by error code.** `services/database.ts` matched the
+  wording of Bun's idle-timeout and max-lifetime errors to keep them out of the log, and Bun can
+  reword those in any release.
+- **The browser smoke test no longer fails at random on slow or shared CI runners.** It retries a
+  navigation Chrome cancelled, waits for the new page rather than measuring the old one, and takes a
+  free port, so two can run on one machine (#183).
+
 ## 7.5.0
 
 Packages can now send email and run on a schedule without a fork hand-editing core. Until now the
