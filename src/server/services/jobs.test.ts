@@ -22,6 +22,11 @@ describe("JOBS", () => {
     const stop = startJobs(JOBS.map((job) => ({ ...job, atBoot: false })));
     stop();
   });
+
+  test("the cleanup sweep is hourly, and never on the hour", () => {
+    const sweep = JOBS.find(({ name }) => name === "cleanup sweep");
+    expect(sweep?.schedule).toMatch(/^([1-9]|[1-5]\d) \* \* \* \*$/);
+  });
 });
 
 describe("startJobs", () => {
