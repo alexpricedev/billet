@@ -24,6 +24,13 @@ export interface ScheduledJob {
   run: () => Promise<unknown>;
 }
 
+// A minute of the app's own for hourly work, picked at each start. Bun's pool
+// opens every connection it is allowed on the first query after an idle spell,
+// so apps sharing one Postgres that all wake on the hour can use up its
+// `max_connections` between them. Never minute 0, where everything else's
+// hourly work already is.
+const hourlyMinute = 1 + Math.floor(Math.random() * 59);
+
 export const JOBS: readonly ScheduledJob[] = [
   // Hourly. Nothing reads an expired row — every query filters on
   // `expires_at` — so the sweep is never on a correctness path and the
@@ -38,7 +45,7 @@ export const JOBS: readonly ScheduledJob[] = [
   // still use, so the losers of the race simply delete nothing.
   {
     name: "cleanup sweep",
-    schedule: "0 * * * *",
+    schedule: `${hourlyMinute} * * * *`,
     atBoot: true,
     run: runCleanupSweep,
   },
