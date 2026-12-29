@@ -1196,7 +1196,8 @@ describe("browser smoke", () => {
   });
 
   test("the todo list adds, toggles and filters without a page load", async () => {
-    await view.navigate(`${BASE}/todos`);
+    // The test above ends on a redirect that may still be loading.
+    await goto(`${BASE}/todos`);
 
     // The filters ship hidden and are revealed by data-mounted, which only
     // the bundle sets — so their appearance proves main.js ran and mount()
@@ -1376,7 +1377,8 @@ describe("browser smoke", () => {
   });
 
   test("the captcha solves its proof of work in the page", async () => {
-    await view.navigate(`${BASE}/login`);
+    // The test above ends on a redirect that may still be loading.
+    await goto(`${BASE}/login`);
 
     // captcha.ts brute-forces the challenge with its own SHA-256 and writes
     // the payload into the hidden field — the one loop happy-dom only ever
@@ -1679,7 +1681,8 @@ describe("browser smoke", () => {
     // Continues signed in from the magic link above. A long unbroken address
     // in the invitations table is the widest row the page can render; on a
     // plain four-column table it pushed the page past 390px.
-    await view.navigate(`${BASE}/team`);
+    // The test above ends on a redirect that may still be loading.
+    await goto(`${BASE}/team`);
     await view.click("#team-name");
     await view.type("Smoke team");
     await clickThrough("form.team-create button");
@@ -1717,7 +1720,8 @@ describe("browser smoke", () => {
     // tightened so it only has to below 360px. The card is a labelled,
     // focusable region, so the remainder is reachable without a pointer. Same
     // layout-viewport measurement as the /team check above.
-    await view.navigate(`${BASE}/todos`);
+    // The test above ends on a redirect that may still be loading.
+    await goto(`${BASE}/todos`);
 
     const region = await view.evaluate<{
       tag: string;
