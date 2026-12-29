@@ -65,8 +65,8 @@ jobs:
           behind="$(api "compare/$BEFORE...$head" .behind_by)" || full "couldn't compare the pull request with main."
           [ "$behind" = 0 ] || full "main had moved on since the pull request was last updated."
 
-          merged="$(api "git/commits/$GITHUB_SHA" .tree.sha)" || full "couldn't read the merged files."
-          tested="$(api "git/commits/$head" .tree.sha)" || full "couldn't read the pull request's files."
+          merged="$(api "git/commits/$GITHUB_SHA" '.tree.sha // empty')" || full "couldn't read the merged files."
+          tested="$(api "git/commits/$head" '.tree.sha // empty')" || full "couldn't read the pull request's files."
           [ -n "$merged" ] && [ "$merged" = "$tested" ] || full "the merged files differ from the pull request's."
 
           # The newest run counts, so a pass followed by a failure isn't a pass. A

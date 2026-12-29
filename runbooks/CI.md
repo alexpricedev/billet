@@ -237,6 +237,7 @@ jobs:
 
   deploy:
     needs: ci
+    if: ${{ !cancelled() && needs.ci.result == 'success' }}
 ```
 
 - **The `permissions` block is required.** A called workflow can't have more
@@ -244,8 +245,10 @@ jobs:
   Actions or pull requests. Without the block GitHub refuses to start the deploy
   workflow at all.
 - **Remove `push` from `ci.yml`'s own triggers**, or every merge runs CI twice.
-- When CI is skipped because it already passed, the `ci` job still reports
-  success, so `needs: ci` works unchanged.
+- **Keep the `if` on `deploy`.** With `needs: ci` alone, GitHub can skip a job
+  because one further up the chain was skipped, even though `ci` itself passed
+  ([actions/runner#2205](https://github.com/actions/runner/issues/2205)). The
+  merge would then go undeployed with nothing red to show for it.
 
 ## 2. Require the checks before merge
 
