@@ -17,7 +17,7 @@ the browser smoke tests when CI already passed on exactly those files. A pull re
 The hourly cleanup also moves off the hour, for apps that share a Postgres server (#192).
 
 **No migration, and no app code to change. But a fork whose deploy workflow calls `ci.yml` has to edit
-that workflow, or its next deploy won't start.** Calling `ci.yml` from a deploy workflow has not been
+that workflow, or its next deploy won't run.** Calling `ci.yml` from a deploy workflow has not been
 run for real yet: only the skip on Billet's own `main` has.
 
 ### Breaking changes
@@ -33,6 +33,10 @@ run for real yet: only the skip on Billet's own `main` has.
     pull-requests: read
   ```
 
+- **The deploy job after it needs an `if`**: `${{ !cancelled() && needs.ci.result == 'success' }}`. With
+  `needs: ci` alone, GitHub can skip the deploy because jobs inside CI were skipped, even though CI
+  passed ([actions/runner#2205](https://github.com/actions/runner/issues/2205)). The merge then goes
+  undeployed with nothing red to show for it.
 - **`Dependency audit` no longer reports on every pull request**, only on those that change
   `package.json`, `bun.lock` or `audit.yml`. A fork that made it a required check has to remove
   `paths` from `audit.yml` or drop the requirement. Otherwise every other pull request waits for it
