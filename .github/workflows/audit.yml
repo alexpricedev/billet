@@ -8,8 +8,11 @@ name: Audit
 # known vulnerability", not "this diff is broken", which is worth keeping out of
 # the chained lint → build → test line.
 on:
+  # Only when a pull request changes what gets installed. Any other one would
+  # audit the tree main already has, which the schedule covers.
   pull_request:
     branches: [main]
+    paths: [package.json, bun.lock, .github/workflows/audit.yml]
   schedule:
     # Mondays, 07:00 UTC. A new advisory shouldn't have to wait for someone to
     # open a PR before anyone hears about it.
@@ -18,6 +21,11 @@ on:
 
 permissions:
   contents: read
+
+# As in ci.yml: a new commit on a pull request cancels the run before it.
+concurrency:
+  group: audit-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   audit:
