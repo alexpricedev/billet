@@ -7,6 +7,55 @@ after a merge is documented here under **Breaking changes**.
 Versions follow [semantic versioning](https://semver.org/): a major bump means a fork needs to
 change its own code after merging.
 
+## 10.0.0
+
+Merging a pull request used to run the whole of CI a second time, nearly always on the files it had
+just passed on. A merge now looks up the pull request it came from, and skips lint, build, tests and
+the browser smoke tests when CI already passed on exactly those files. A pull request that was behind
+`main`, a direct push, a tag, or a lookup that fails for any reason still runs everything (#194).
+
+The hourly cleanup also moves off the hour, for apps that share a Postgres server (#192).
+
+**No migration, and no app code to change. But a fork whose deploy workflow calls `ci.yml` has to edit
+that workflow, or its next deploy won't start.** Calling `ci.yml` from a deploy workflow has not been
+run for real yet: only the skip on Billet's own `main` has.
+
+### Breaking changes
+
+- **A deploy workflow that calls `ci.yml` has to grant it three permissions.** GitHub otherwise
+  refuses to start the workflow, so nothing deploys and the live app stays on its old version. Add
+  this to the job with `uses: ./.github/workflows/ci.yml`:
+
+  ```yaml
+  permissions:
+    actions: read
+    contents: read
+    pull-requests: read
+  ```
+
+- **`Dependency audit` no longer reports on every pull request**, only on those that change
+  `package.json`, `bun.lock` or `audit.yml`. A fork that made it a required check has to remove
+  `paths` from `audit.yml` or drop the requirement. Otherwise every other pull request waits for it
+  forever.
+- **`ci.yml` has a new first job, `Already passed`.** A fork that runs CI on its own runners should
+  move this job there too. It needs only `curl` and `jq`.
+
+### Added
+
+- **`ci.yml` can be called from a deploy workflow**, through `workflow_call`. A fork that added the
+  trigger itself keeps one copy of it. If merging to `main` deploys that way, remove `push` from
+  `ci.yml`'s own triggers, or every merge runs CI twice.
+- **`runbooks/CI.md` §1d** covers what runs on a merge, when CI is skipped, and the deploy setup.
+
+### Changed
+
+- **A new commit on a pull request cancels the CI and audit runs for the one before it.** Runs on
+  `main` are never cancelled.
+- **The hourly cleanup runs at a random minute from 1 to 59, picked at each start**, and still at boot.
+  Bun's pool opens every connection it is allowed on the first query after an idle spell, so several
+  apps on one Postgres all waking at minute 0 could use up `max_connections` between them. Only a fork
+  that watches for the cleanup on the hour will notice.
+
 ## 9.0.0
 
 Two changes to how people sign in. A fork can now offer "Continue with Google", Microsoft, GitHub and
