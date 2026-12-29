@@ -1,19 +1,89 @@
 name: CI
 
-
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # For a deploy workflow that runs CI first (runbooks/CI.md §1d).
+  workflow_call:
 
 permissions:
   contents: read
-  
+
+# A new commit on a pull request cancels the run for the one before it. Every
+# other run gets a group of its own, so nothing on main is ever cancelled.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # A merge usually lands exactly the files its pull request was tested with, and
+  # this skips testing them a second time. It says yes only when it can show that:
+  # the pull request already contained everything on main, the merged files are
+  # identical, and CI passed on them. Any doubt, a failed lookup included, runs
+  # the full CI. curl and jq rather than gh, which self-hosted runners may lack.
+  passed:
+    name: Already passed
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      passed: ${{ steps.lookup.outputs.passed }}
+    steps:
+      - name: Look for a passing run on the same files
+        id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -uo pipefail
+          full() { echo "Running the full CI: $1"; echo "passed=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          api() {
+            curl -fsS --max-time 20 --retry 2 -H @<(echo "Authorization: Bearer $GH_TOKEN") \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/$1" | jq -r --arg sha "$GITHUB_SHA" "$2"
+          }
+
+          case "$BEFORE" in
+            "" | 0000000*) full "this push has no earlier commit to compare with." ;;
+          esac
+
+          # GitHub can take a moment to link a merge to its pull request.
+          for try in 1 2 3; do
+            head="$(api "commits/$GITHUB_SHA/pulls" 'map(select(.merge_commit_sha == $sha and .merged_at != null))[0].head.sha // empty')" \
+              || full "couldn't look up the pull request."
+            [ -n "$head" ] && break
+            [ "$try" = 3 ] || sleep 5
+          done
+          [ -n "$head" ] || full "this commit didn't come from a merged pull request."
+
+          behind="$(api "compare/$BEFORE...$head" .behind_by)" || full "couldn't compare the pull request with main."
+          [ "$behind" = 0 ] || full "main had moved on since the pull request was last updated."
+
+          merged="$(api "git/commits/$GITHUB_SHA" .tree.sha)" || full "couldn't read the merged files."
+          tested="$(api "git/commits/$head" .tree.sha)" || full "couldn't read the pull request's files."
+          [ -n "$merged" ] && [ "$merged" = "$tested" ] || full "the merged files differ from the pull request's."
+
+          # The newest run counts, so a pass followed by a failure isn't a pass. A
+          # run from someone else's fork doesn't: it used their copy of this file.
+          result="$(api "actions/workflows/ci.yml/runs?head_sha=$head&per_page=100" '[.workflow_runs[] | select(.head_repository.id == .repository.id and .conclusion != "cancelled")] | max_by(.run_number) | .conclusion // empty')" \
+            || full "couldn't look up the pull request's CI run."
+          [ "$result" = success ] || full "CI hadn't passed on the pull request."
+
+          echo "CI already passed on these files, at $head. Skipping it."
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+
+  # The `if` on this job and the three after it is needed: `passed` is skipped on
+  # a pull request, and by default GitHub then skips every job downstream of it.
   lint:
     name: Lint & Typecheck
+    needs: passed
+    if: ${{ !cancelled() && needs.passed.outputs.passed != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,6 +96,7 @@ jobs:
   build:
     name: Build
     needs: lint
+    if: ${{ !cancelled() && needs.lint.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,6 +109,7 @@ jobs:
   test:
     name: Tests
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -85,6 +157,7 @@ jobs:
   browser-smoke:
     name: Browser smoke
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     services:
       postgres:

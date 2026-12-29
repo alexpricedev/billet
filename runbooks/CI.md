@@ -17,7 +17,9 @@ This runbook covers the pipeline and how to lock merges behind green CI.
 
 Four jobs. `Lint & Typecheck`, `Build` and `Tests` are chained so a failure
 short-circuits the rest; `Browser smoke` hangs off `Build` beside `Tests`, so it
-runs in parallel with the unit suite:
+runs in parallel with the unit suite. Pushing again to a pull request cancels the
+run for the commit before. A merge to `main` runs the same four jobs only when it
+has to (§1d):
 
 | Check (job name) | Command | Depends on |
 |---|---|---|
@@ -127,7 +129,7 @@ not a commit:
 
 | Trigger | Why |
 |---|---|
-| `pull_request` | A PR that adds or bumps a dependency is checked before it lands |
+| `pull_request` that changes `package.json` or `bun.lock` | A PR that adds or bumps a dependency is checked before it lands. Any other PR would audit the tree `main` already has |
 | `schedule` (Mondays 07:00 UTC) | A new advisory against an *existing* pin shouldn't wait for someone to open a PR |
 | `workflow_dispatch` | Run it on demand after a security bulletin |
 
@@ -198,6 +200,52 @@ reads `.bun-version`, and set it by hand if it doesn't.
 List `.worktrees` in `.dockerignore`, and your `WORKTREE_DIR` if it is another folder
 inside the repo. Each worktree is a full checkout with its own `.env` and `.env.test`,
 `COPY . .` takes them all, and a `.env` line matches only the one at the root.
+
+## 1d. What runs on a merge
+
+Squash-merging a pull request that was up to date with `main` lands exactly the
+files CI has just tested. So on a push, `ci.yml` starts with one short job,
+`Already passed`, and skips the other four when all of this is true:
+
+1. The commit came from a merged pull request.
+2. That pull request already contained everything on `main`.
+3. The merged files are identical to the pull request's last commit.
+4. CI's newest run on that commit passed, ignoring cancelled ones, and it ran in
+   this repository rather than in someone's fork.
+
+Anything else runs the full CI: a direct push, a tag, a pull request that was
+behind `main`, or a lookup that failed. The job's log says which it was. To run
+everything regardless, start `CI` by hand from the Actions tab.
+
+**Keep this job rather than dropping CI on `main`.** A pull request that was
+behind `main` can pass on its own and still break once merged. With
+`strict: false` (§2), or on a private repository whose plan has no branch
+protection, this is what catches it.
+
+### Calling it from a deploy workflow
+
+If merging to `main` deploys, have the deploy call `ci.yml` and wait for it:
+
+```yaml
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+
+  deploy:
+    needs: ci
+```
+
+- **The `permissions` block is required.** A called workflow can't have more
+  access than its caller gives it, and a new repository's default token can't read
+  Actions or pull requests. Without the block GitHub refuses to start the deploy
+  workflow at all.
+- **Remove `push` from `ci.yml`'s own triggers**, or every merge runs CI twice.
+- When CI is skipped because it already passed, the `ci` job still reports
+  success, so `needs: ci` works unchanged.
 
 ## 2. Require the checks before merge
 
@@ -312,5 +360,7 @@ gh api -X DELETE repos/{owner}/{repo}/branches/main/protection
 - **`Dependency audit` is not in the §2 contexts list.** That's a choice, not an
   oversight: it runs on a schedule as well as on PRs, and a required check that
   can start failing because of something outside the PR will block every open
-  branch at once. Add `"Dependency audit"` to `contexts` if you'd rather no PR
-  merge while a high-severity advisory is outstanding.
+  branch at once. If you'd rather no PR merge while a high-severity advisory is
+  outstanding, first remove `paths` from `audit.yml`'s `pull_request` trigger, then
+  add `"Dependency audit"` to `contexts`. With `paths` in place the check never
+  reports on most PRs, and a required check that never reports blocks them forever.
